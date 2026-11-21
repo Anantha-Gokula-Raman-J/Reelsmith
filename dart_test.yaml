@@ -1,0 +1,7 @@
+# Test configuration. See docs/harness/TESTING.md.
+#   quick loop : flutter test --exclude-tags e2e
+#   real ffmpeg: flutter test --tags e2e
+tags:
+  e2e:
+    # Real ffmpeg encodes; generous timeout on slow machines.
+    timeout: 6x

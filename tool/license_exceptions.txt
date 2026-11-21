@@ -1,0 +1,3 @@
+# Reviewed exceptions to rule 10 (MIT / Apache-2.0 / BSD only). One `package: reason` per line.
+# Add a line only with the project owner's agreement.
+dbus: MPL-2.0. Transitive Linux-only dependency of file_picker, desktop_drop and wakelock_plus (via media_kit_video). Linux is not a build target, so it is never compiled into the Windows or Android apps.
