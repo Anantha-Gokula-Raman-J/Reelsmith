@@ -4,17 +4,28 @@
 
 **Compress, convert, trim and capture video without losing quality — or just tell it what to do.**
 
+[![Latest release](https://img.shields.io/github/v/release/Anantha-Gokula-Raman-J/Reelsmith?label=release&color=C63F1A)](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2F7D32)](LICENSE)
+![Platforms: Windows and Android](https://img.shields.io/badge/platforms-Windows%20%7C%20Android-0B5CAD)
+![Flutter 3.47](https://img.shields.io/badge/Flutter-3.47-02569B?logo=flutter&logoColor=white)
+[![Line coverage 97.1%](https://img.shields.io/badge/coverage-97.1%25-2F7D32)](docs/coverage/summary.md)
+![650+ automated tests](https://img.shields.io/badge/tests-650%2B-2F7D32)
+
 Reelsmith is a free, open-source video toolkit for **Windows** and **Android**. It shrinks videos without visible quality loss, converts between formats, trims and crops with a live preview, makes GIFs, snapshots and audio files, plays your clips, and lets you describe an edit in plain language ("trim the first 10 seconds and make it vertical for Reels") instead of hunting for the right control.
 
 No account. No upload. Your videos never leave your device — on Windows the work is done by FFmpeg, on Android by the phone's own Media3/MediaCodec hardware.
 
-**[⬇ Download Reelsmith 2.1.0 for Windows (x64 ZIP)](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.1.0/Reelsmith-2.1.0-windows-x64.zip)** · **[Android APK (arm64)](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.1.0/Reelsmith-2.1.0-android-arm64-v8a.apk)** · [SHA-256](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.1.0/Reelsmith-2.1.0-SHA256.txt) · [All releases](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases)
-
-> **On `main`, not yet in a release:** AI chat editing, the ember redesign and the bug fixes listed in this README. The 2.1.0 downloads above don't include them yet; [build from source](#build-from-source) to try them today.
+**[⬇ Download Reelsmith 2.2.0 for Windows (x64 ZIP)](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.2.0/Reelsmith-2.2.0-windows-x64.zip)** · **[Android APK (arm64)](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.2.0/Reelsmith-2.2.0-android-arm64-v8a.apk)** · [SHA-256](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.2.0/Reelsmith-2.2.0-SHA256.txt) · [All releases](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases)
 
 ![Reelsmith media library with sample clips, the convert panel and one "Convert 5 videos" action](docs/screenshots/desktop-media-light.png)
 
 ## See it in action
+
+A quick tour of the main screens — media library, AI chat editing, player, editor, queue and settings — rendered from the app with sample clips:
+
+![Reelsmith tour: media library, AI chat editing, player, editor, queue and AI settings](docs/media/reelsmith-tour.gif)
+
+[Watch the sharper MP4](docs/media/reelsmith-tour.mp4) (17 s, silent).
 
 Describe the edit; Reelsmith turns it into checked editor steps, shows them live in the preview and asks before keeping them:
 
@@ -23,6 +34,36 @@ Describe the edit; Reelsmith turns it into checked editor steps, shows them live
 | On a phone | Choose who answers |
 | --- | --- |
 | ![AI chat editing on a phone in dark mode](docs/screenshots/phone-editor-ai.png) | ![Settings: AI assistant providers, saved key and model](docs/screenshots/desktop-settings-ai.png) |
+
+## Engineering highlights
+
+- **One Dart core, two native media engines.** The UI and job system talk to a single `MediaEngine` interface. On Windows it drives bundled FFmpeg as child processes (never through a shell, so any file name is safe); on Android a Kotlin engine runs Media3 Transformer, MediaCodec, a custom GIF encoder and an ExoPlayer texture over platform channels.
+- **LLM tool calling, done safely.** One provider-neutral transport speaks the OpenAI chat-completions format and Anthropic's native Messages API. The model can only call 17 JSON-schema tools; every call is validated before it runs, every outbound request passes a text-only privacy guard, and a keyword planner keeps the feature working offline. Changes wait for a human Accept / Reject.
+- **Your originals are safe by construction.** Output planning guarantees no output ever equals a source or another queued job's file, even with "overwrite" on. GPU encoders are proven with a real test encode and fall back to CPU automatically; cancelling kills the process and removes partial files.
+- **Tested like a product.** 97.1% line coverage; 590 unit and widget tests at phone and desktop sizes, 34 end-to-end tests against real FFmpeg, and end-to-end runs of the real app on Windows and on an Android emulator. One command (`tool\harness.ps1`) runs formatting, static analysis, spec integrity, a dependency-licence policy and every suite.
+- **Spec-driven.** Each module has a method-level data-flow spec and an edge-case checklist ([specs/](specs/index.md), [docs/harness](docs/harness)); a code audit's twelve findings each landed with a regression test.
+- **Accessible, adaptive design system.** One token set drives light and dark themes with contrast checked in tests, from a 412 dp phone to a desktop window, with reduced motion respected.
+
+```mermaid
+flowchart LR
+  UI["Flutter UI<br/>Media · Player · Editor · AI · Queue"] --> C[AppController]
+  UI --> AI["AssistantService<br/>(LLM or on-device planner)"]
+  AI -->|"validated tool calls"| ED[Editor state / EditSpec]
+  AI -. "text only, privacy guard" .-> LLM[("OpenAI · Claude · Gemini<br/>OpenRouter · compatible")]
+  C --> Q["JobQueue<br/>concurrency · cancel · fallback"]
+  ED --> C
+  Q --> E{{MediaEngine}}
+  E --> W["Windows: FFmpeg + libmpv"]
+  E --> A["Android: Kotlin · Media3 · ExoPlayer"]
+```
+
+| Layer | Technology |
+| --- | --- |
+| App | Flutter 3.47 / Dart 3.13, adaptive layouts, Astryx-based design tokens |
+| Windows | FFmpeg (NVENC / Quick Sync / AMF + CPU), media_kit (libmpv), window_manager |
+| Android | Kotlin, AndroidX Media3 (Transformer, ExoPlayer), MediaCodec, foreground service |
+| AI | OpenAI-compatible + Anthropic Messages APIs, tool calling, flutter_secure_storage (Keystore / Credential Manager) |
+| Quality | flutter_test, integration_test (Windows + Android), Dart-only coverage report, PowerShell harness |
 
 ## Why use it?
 
@@ -98,7 +139,7 @@ These images are rendered from the app's widget tests with **sample clips and na
 
 ### Windows
 
-1. **[Download the ZIP](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.1.0/Reelsmith-2.1.0-windows-x64.zip)** (Windows 10/11 x64). Optionally compare its hash with [Reelsmith-2.1.0-SHA256.txt](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.1.0/Reelsmith-2.1.0-SHA256.txt).
+1. **[Download the ZIP](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.2.0/Reelsmith-2.2.0-windows-x64.zip)** (Windows 10/11 x64). Optionally compare its hash with [Reelsmith-2.2.0-SHA256.txt](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.2.0/Reelsmith-2.2.0-SHA256.txt).
 2. Extract **the entire folder** to a location you will keep.
 3. Run **reelsmith.exe**. Keep the DLLs, `ffmpeg.exe`, `ffprobe.exe` and the `data` folder beside it.
 
@@ -106,9 +147,9 @@ These images are rendered from the app's widget tests with **sample clips and na
 
 | Phone | File |
 | --- | --- |
-| Most phones | [Reelsmith-2.1.0-android-arm64-v8a.apk](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.1.0/Reelsmith-2.1.0-android-arm64-v8a.apk) |
-| Older 32-bit phones | [Reelsmith-2.1.0-android-armeabi-v7a.apk](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.1.0/Reelsmith-2.1.0-android-armeabi-v7a.apk) |
-| Not sure / emulators | [universal](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.1.0/Reelsmith-2.1.0-android-universal.apk) (all CPUs) or [x86_64](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.1.0/Reelsmith-2.1.0-android-x86_64.apk) |
+| Most phones | [Reelsmith-2.2.0-android-arm64-v8a.apk](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.2.0/Reelsmith-2.2.0-android-arm64-v8a.apk) |
+| Older 32-bit phones | [Reelsmith-2.2.0-android-armeabi-v7a.apk](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.2.0/Reelsmith-2.2.0-android-armeabi-v7a.apk) |
+| Not sure / emulators | [universal](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.2.0/Reelsmith-2.2.0-android-universal.apk) (all CPUs) or [x86_64](https://github.com/Anantha-Gokula-Raman-J/Reelsmith/releases/download/v2.2.0/Reelsmith-2.2.0-android-x86_64.apk) |
 
 Open the APK on the phone and allow installing from that source.
 
@@ -258,3 +299,7 @@ Use sample clips in issues and screenshots. Do not upload personal videos, API k
 Reelsmith source code is available under the [MIT License](LICENSE). Third-party components keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Dart dependencies are MIT (media_kit, file_picker, desktop_drop, window_manager) or BSD-3-Clause (`flutter_secure_storage`, the Flutter SDK); Android uses AndroidX Media3 and Core (Apache-2.0). FFmpeg is bundled with the Windows package only, as a separate program under its own GPL license; libmpv is downloaded by media_kit for Windows builds. `dart run tool/check_licenses.dart` (a harness step) enforces this; the one reviewed exception is `dbus` (MPL-2.0, Linux-only, never built into the Windows or Android apps). **Settings → About → Licenses** lists every package.
+
+## Author
+
+Designed, built and maintained by **[Anantha Gokula Raman J](https://github.com/Anantha-Gokula-Raman-J)**: product design, the Flutter UI, the FFmpeg and Kotlin Media3 engines, the AI tool-calling layer, and the test and coverage tooling.

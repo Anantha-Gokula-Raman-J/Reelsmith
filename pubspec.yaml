@@ -2,7 +2,7 @@ name: reelsmith
 description: "Reelsmith - a Windows video toolkit: lossless-quality compression, batch conversion, trimming, GIF export and snapshots."
 publish_to: 'none'
 
-version: 2.1.0+3
+version: 2.2.0+4
 
 environment:
   sdk: ^3.10.0

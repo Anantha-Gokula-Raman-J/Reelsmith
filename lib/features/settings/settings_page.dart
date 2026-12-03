@@ -210,7 +210,7 @@ class SettingsPage extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('${Brand.name} 2.1', style: t.textTheme.titleMedium),
+                            Text('${Brand.name} 2.2', style: t.textTheme.titleMedium),
                             Text(Brand.tagline, style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
                             const SizedBox(height: 4),
                             SelectableText(c.toolMessage, style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
@@ -221,7 +221,7 @@ class SettingsPage extends StatelessWidget {
                         onPressed: () => showLicensePage(
                           context: context,
                           applicationName: Brand.name,
-                          applicationVersion: '2.1.0',
+                          applicationVersion: '2.2.0',
                           applicationIcon: const Padding(padding: EdgeInsets.all(8), child: BrandMark(size: 56)),
                         ),
                         child: const Text('Licenses'),
