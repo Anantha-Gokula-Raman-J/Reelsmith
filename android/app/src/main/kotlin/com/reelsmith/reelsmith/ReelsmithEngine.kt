@@ -72,7 +72,11 @@ import kotlin.math.roundToInt
 class ReelsmithEngine(private val context: Context) : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
     var activity: Activity? = null
     private val main = Handler(Looper.getMainLooper())
+    /** Short calls only (probe, thumbnails, filmstrip, folder listing). */
     private val io = Executors.newFixedThreadPool(2)
+    /** Long job work (gif/snapshot/frames, merge preparation): one thread per
+     *  job so running jobs never starve probes and posters on [io]. */
+    private val work = Executors.newCachedThreadPool()
     private var progressSink: EventChannel.EventSink? = null
     private val jobs = ConcurrentHashMap<Int, RunningJob>()
     private var pendingPick: MethodChannel.Result? = null
@@ -131,7 +135,9 @@ class ReelsmithEngine(private val context: Context) : MethodChannel.MethodCallHa
             try {
                 val v = block()
                 main.post { result.success(v) }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable: an OutOfMemoryError from a full-frame decode must not
+                // escape the executor thread (rule 8) and the call must be answered.
                 main.post { result.error("engine", e.message ?: e.toString(), null) }
             }
         }
@@ -197,7 +203,12 @@ class ReelsmithEngine(private val context: Context) : MethodChannel.MethodCallHa
 
     private fun retriever(s: String): MediaMetadataRetriever {
         val r = MediaMetadataRetriever()
-        if (s.startsWith("/")) r.setDataSource(s) else r.setDataSource(context, Uri.parse(s))
+        try {
+            if (s.startsWith("/")) r.setDataSource(s) else r.setDataSource(context, Uri.parse(s))
+        } catch (e: Throwable) {
+            runCatching { r.release() } // corrupt / ungranted URI: don't leak the native retriever
+            throw e
+        }
         return r
     }
 
@@ -225,29 +236,32 @@ class ReelsmithEngine(private val context: Context) : MethodChannel.MethodCallHa
         var video: MutableMap<String, Any?>? = null
         val audio = mutableListOf<Map<String, Any?>>()
         var durationUs = 0L
-        for (i in 0 until ex.trackCount) {
-            val f = ex.getTrackFormat(i)
-            val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
-            if (f.containsKey(MediaFormat.KEY_DURATION)) durationUs = max(durationUs, f.getLong(MediaFormat.KEY_DURATION))
-            if (mime.startsWith("video/") && video == null) {
-                video = mutableMapOf(
-                    "mime" to mime,
-                    "width" to f.intOr(MediaFormat.KEY_WIDTH, 0),
-                    "height" to f.intOr(MediaFormat.KEY_HEIGHT, 0),
-                    "fps" to f.numberOr(MediaFormat.KEY_FRAME_RATE),
-                    "bitrate" to f.intOr(MediaFormat.KEY_BIT_RATE, -1).takeIf { it > 0 },
-                    "rotation" to f.intOr("rotation-degrees", 0),
-                )
-            } else if (mime.startsWith("audio/")) {
-                audio += mapOf(
-                    "mime" to mime,
-                    "channels" to f.intOr(MediaFormat.KEY_CHANNEL_COUNT, 2),
-                    "sampleRate" to f.intOr(MediaFormat.KEY_SAMPLE_RATE, 0),
-                    "bitrate" to f.intOr(MediaFormat.KEY_BIT_RATE, -1).takeIf { it > 0 },
-                )
+        try {
+            for (i in 0 until ex.trackCount) {
+                val f = ex.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                if (f.containsKey(MediaFormat.KEY_DURATION)) durationUs = max(durationUs, f.getLong(MediaFormat.KEY_DURATION))
+                if (mime.startsWith("video/") && video == null) {
+                    video = mutableMapOf(
+                        "mime" to mime,
+                        "width" to f.intOr(MediaFormat.KEY_WIDTH, 0),
+                        "height" to f.intOr(MediaFormat.KEY_HEIGHT, 0),
+                        "fps" to f.numberOr(MediaFormat.KEY_FRAME_RATE),
+                        "bitrate" to f.intOr(MediaFormat.KEY_BIT_RATE, -1).takeIf { it > 0 },
+                        "rotation" to f.intOr("rotation-degrees", 0),
+                    )
+                } else if (mime.startsWith("audio/")) {
+                    audio += mapOf(
+                        "mime" to mime,
+                        "channels" to f.intOr(MediaFormat.KEY_CHANNEL_COUNT, 2),
+                        "sampleRate" to f.intOr(MediaFormat.KEY_SAMPLE_RATE, 0),
+                        "bitrate" to f.intOr(MediaFormat.KEY_BIT_RATE, -1).takeIf { it > 0 },
+                    )
+                }
             }
+        } finally {
+            ex.release() // also when getTrackFormat throws
         }
-        ex.release()
         if (video == null && audio.isEmpty()) throw IllegalStateException("No playable video or audio")
         val r = retriever(s)
         try {
@@ -339,7 +353,7 @@ class ReelsmithEngine(private val context: Context) : MethodChannel.MethodCallHa
             }
         }
         when (task["op"]) {
-            "transform" -> io.execute {
+            "transform" -> work.execute {
                 // Merges: clips without audio first get a silent AAC track
                 // (SilentAudio) so Media3 never has to synthesize silence.
                 val temps = mutableListOf<File>()
@@ -365,7 +379,7 @@ class ReelsmithEngine(private val context: Context) : MethodChannel.MethodCallHa
                     }
                 }
             }
-            "gif", "snapshot", "frames" -> io.execute {
+            "gif", "snapshot", "frames" -> work.execute {
                 try {
                     when (task["op"]) {
                         "gif" -> gif(id, job, task)
@@ -434,6 +448,16 @@ class ReelsmithEngine(private val context: Context) : MethodChannel.MethodCallHa
 
     private fun cleanup(task: Map<String, Any?>) {
         (task["output"] as? String)?.let { File(it).delete() }
+        // Frame exports: the folder is unique per job (JobFactory.frames), so a
+        // cancelled/failed export removes its numbered frames and the folder.
+        (task["pattern"] as? String)?.let { p ->
+            runCatching {
+                val dir = File(p).parentFile ?: return@runCatching
+                val prefix = File(p).name.substringBefore("%")
+                dir.listFiles()?.filter { it.isFile && it.name.startsWith(prefix) }?.forEach { it.delete() }
+                if (dir.listFiles()?.isEmpty() == true) dir.delete()
+            }
+        }
     }
 
     private fun scan(task: Map<String, Any?>) {
@@ -592,7 +616,17 @@ class ReelsmithEngine(private val context: Context) : MethodChannel.MethodCallHa
                     val extra = mutableMapOf<String, Any?>("videoBitrate" to scaled)
                     if (outH != null && outH > 0) extra["scaleHeight"] = max(144, (outH * kotlin.math.sqrt(ratio)).toInt() and 1.inv())
                     android.util.Log.i("Reelsmith", "target size: $actual > $target bytes, re-encoding at $scaled bps, height ${extra["scaleHeight"]}")
-                    main.post { transform(id, job, task + extra, done, attempt = 1) }
+                    main.post {
+                        // Rule 8: a builder/start failure on the corrective pass must
+                        // become a job failure, not an uncaught exception.
+                        try {
+                            transform(id, job, task + extra, done, attempt = 1)
+                        } catch (e: Throwable) {
+                            android.util.Log.e("Reelsmith", "target-size pass failed", e)
+                            runCatching { File(output).delete() }
+                            done(false, e.message ?: e.toString())
+                        }
+                    }
                     return
                 }
                 mediaScan(listOf(output))
@@ -723,44 +757,78 @@ class ReelsmithEngine(private val context: Context) : MethodChannel.MethodCallHa
         }
         val outSeconds = (end - start) / 1000.0 / speed
         val count = max(1, (outSeconds * fps).roundToInt())
-        val r = retriever(task["input"] as String)
-        val frames = ArrayList<IntArray>(count)
-        var w = 0
-        var h = 0
+        // Pass 1 decodes every frame once, samples the global palette on the fly
+        // and spills the ARGB pixels to a cache file; pass 2 streams them back
+        // one frame at a time. Memory stays at ~2 frames instead of all of them
+        // (a 30 s 640 px clip used to need ~400 MB of heap).
+        val spill = File(context.cacheDir, "gif_${id}_${System.nanoTime()}.raw")
         try {
-            for (i in 0 until count) {
-                if (job.cancelled.get()) return
-                val srcMs = start + (i / fps * speed * 1000).toLong()
-                val bmp = frameAt(r, min(srcMs, end - 1) * 1000, task, width)
-                if (i == 0) { w = bmp.width; h = bmp.height }
-                val px = IntArray(w * h)
-                val sized = if (bmp.width != w || bmp.height != h) Bitmap.createScaledBitmap(bmp, w, h, true) else bmp
-                sized.getPixels(px, 0, w, 0, 0, w, h)
-                if (sized !== bmp) sized.recycle()
-                bmp.recycle()
-                frames += px
-                emitProgress(id, 0.6 * (i + 1) / count)
+            var w = 0
+            var h = 0
+            val sampleBudget = 120_000
+            var samples = IntArray(0)
+            var stride = 1
+            var k = 0
+            var counter = 0L
+            var frameCount = 0
+            var px = IntArray(0)
+            var bytes = java.nio.ByteBuffer.allocate(0)
+            val r = retriever(task["input"] as String)
+            try {
+                java.io.RandomAccessFile(spill, "rw").use { raf ->
+                    val ch = raf.channel
+                    for (i in 0 until count) {
+                        if (job.cancelled.get()) return
+                        val srcMs = start + (i / fps * speed * 1000).toLong()
+                        val bmp = frameAt(r, min(srcMs, end - 1) * 1000, task, width)
+                        if (i == 0) {
+                            w = bmp.width; h = bmp.height
+                            px = IntArray(w * h)
+                            bytes = java.nio.ByteBuffer.allocate(w * h * 4)
+                            val total = count.toLong() * w * h
+                            stride = max(1L, total / sampleBudget).toInt()
+                            samples = IntArray((total / stride).coerceAtMost((sampleBudget + count).toLong()).toInt())
+                        }
+                        val sized = if (bmp.width != w || bmp.height != h) Bitmap.createScaledBitmap(bmp, w, h, true) else bmp
+                        sized.getPixels(px, 0, w, 0, 0, w, h)
+                        if (sized !== bmp) sized.recycle()
+                        bmp.recycle()
+                        for (p in px) {
+                            if (counter++ % stride == 0L && k < samples.size) samples[k++] = p and 0xFFFFFF
+                        }
+                        bytes.clear()
+                        bytes.asIntBuffer().put(px)
+                        bytes.limit(w * h * 4)
+                        while (bytes.hasRemaining()) ch.write(bytes)
+                        frameCount++
+                        emitProgress(id, 0.6 * (i + 1) / count)
+                    }
+                }
+            } finally { r.release() }
+            // Global palette from pixels sampled across every frame.
+            val palette = GifEncoder.buildPalette(samples.copyOf(k), maxColors)
+            File(output).parentFile?.mkdirs()
+            java.io.RandomAccessFile(spill, "r").use { raf ->
+                val ch = raf.channel
+                FileOutputStream(output).use { os ->
+                    val enc = GifEncoder(os, w, h, palette, task["loop"] != false)
+                    for (i in 0 until frameCount) {
+                        if (job.cancelled.get()) return
+                        bytes.clear()
+                        while (bytes.hasRemaining()) { if (ch.read(bytes) < 0) throw IllegalStateException("GIF frame cache is truncated") }
+                        bytes.flip()
+                        bytes.asIntBuffer().get(px)
+                        enc.addFrame(px, 1.0 / fps, dither)
+                        emitProgress(id, 0.6 + 0.4 * (i + 1) / frameCount)
+                    }
+                    enc.finish()
+                }
             }
-        } finally { r.release() }
-        // Global palette from pixels sampled across every frame.
-        val budget = 120_000
-        val stride = max(1, (frames.size.toLong() * w * h / budget).toInt())
-        val samples = IntArray(((frames.size.toLong() * w * h) / stride).toInt().coerceAtMost(budget + frames.size))
-        var k = 0
-        var counter = 0
-        outer@ for (f in frames) for (p in f) {
-            if (counter++ % stride == 0) { if (k >= samples.size) break@outer; samples[k++] = p and 0xFFFFFF }
-        }
-        val palette = GifEncoder.buildPalette(samples.copyOf(k), maxColors)
-        File(output).parentFile?.mkdirs()
-        FileOutputStream(output).use { os ->
-            val enc = GifEncoder(os, w, h, palette, task["loop"] != false)
-            frames.forEachIndexed { i, px ->
-                if (job.cancelled.get()) return
-                enc.addFrame(px, 1.0 / fps, dither)
-                emitProgress(id, 0.6 + 0.4 * (i + 1) / frames.size)
-            }
-            enc.finish()
+        } catch (e: OutOfMemoryError) {
+            // Rule 4: a readable message instead of "Failed to allocate…".
+            throw IllegalStateException("Not enough memory for this GIF. Trim the clip or choose a smaller width or frame rate.")
+        } finally {
+            spill.delete()
         }
     }
 
@@ -795,14 +863,23 @@ class ReelsmithEngine(private val context: Context) : MethodChannel.MethodCallHa
             uris.forEach { runCatching { context.contentResolver.takePersistableUriPermission(it, flags) } }
             result.success(uris.map { it.toString() })
         } else {
-            val tree = data.data!!
+            val tree = data.data ?: run { result.success(emptyList<String>()); return true }
             runCatching { context.contentResolver.takePersistableUriPermission(tree, flags) }
             val recursive = pendingPickRecursive
             io.execute {
-                val found = mutableListOf<Pair<String, String>>()
-                listTree(tree, DocumentsContract.getTreeDocumentId(tree), recursive, found, 0)
-                val sorted = found.sortedBy { it.first.lowercase() }.map { it.second }
-                main.post { result.success(sorted) }
+                // Rule 8: a revoked grant or provider crash (SecurityException,
+                // IllegalArgumentException…) must not kill the process, and the
+                // Dart pickFolder future must always complete.
+                try {
+                    val found = mutableListOf<Pair<String, String>>()
+                    listTree(tree, DocumentsContract.getTreeDocumentId(tree), recursive, found, 0)
+                    val sorted = found.sortedBy { it.first.lowercase() }.map { it.second }
+                    main.post { result.success(sorted) }
+                } catch (e: Throwable) {
+                    android.util.Log.e("Reelsmith", "folder listing failed", e)
+                    // Empty list (like a cancelled pick): the caller has no error path.
+                    main.post { result.success(emptyList<String>()) }
+                }
             }
         }
         return true

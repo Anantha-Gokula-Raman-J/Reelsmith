@@ -41,7 +41,10 @@ class ReelsmithPlayerHost(private val context: Context, private val textures: Te
     private val main = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
-            for ((id, e) in players) emit(id, e)
+            for ((id, e) in players) {
+                // Rule 8: never let an event failure escape the posted runnable.
+                try { emit(id, e) } catch (t: Throwable) { android.util.Log.w("Reelsmith", "player event failed", t) }
+            }
             if (players.isNotEmpty()) main.postDelayed(this, 80)
         }
     }
@@ -105,7 +108,12 @@ class ReelsmithPlayerHost(private val context: Context, private val textures: Te
             })
             val id = nextId++
             players[id] = entry
-            if (players.size == 1) main.post(ticker)
+            if (players.size == 1) {
+                // A ticker from a player disposed < 80 ms ago may still be pending;
+                // drop it so only one ticker runs (else every event is sent twice).
+                main.removeCallbacks(ticker)
+                main.post(ticker)
+            }
             result.success(mapOf("id" to id, "textureId" to producer.id()))
             return
         }

@@ -172,6 +172,11 @@ class CommandBuilder implements MediaCommandFactory {
     if (edit.deinterlace) f.add('yadif=deint=interlaced');
     final c = edit.crop?.evenAligned();
     if (c != null) f.add('crop=${c.width}:${c.height}:${c.x}:${c.y}');
+    // Flip first, then rotate: matches the editor preview
+    // (RotatedBox(Transform.flip(video))) and Android (Media3
+    // ScaleAndRotateTransformation / Matrix postScale then postRotate).
+    if (edit.flipH) f.add('hflip');
+    if (edit.flipV) f.add('vflip');
     switch (edit.rotation % 360) {
       case 90:
         f.add('transpose=clock');
@@ -182,8 +187,6 @@ class CommandBuilder implements MediaCommandFactory {
       case 270:
         f.add('transpose=cclock');
     }
-    if (edit.flipH) f.add('hflip');
-    if (edit.flipV) f.add('vflip');
     if (edit.scaleHeight != null) f.add('scale=-2:${edit.scaleHeight}:flags=lanczos');
     if (edit.fps != null) f.add('fps=${_num(edit.fps!)}');
     if (edit.speed != 1.0) f.add('setpts=PTS/${_num(edit.speed)}');
@@ -242,7 +245,19 @@ class CommandBuilder implements MediaCommandFactory {
     if (media.hasVideo) args.addAll(['-map', '0:v:0']);
     if (!dropAudio) args.addAll(['-map', '0:a?']);
     final keepSubs = o.keepSubtitles && media.subtitleCount > 0 && o.container == OutputContainer.mkv;
-    if (keepSubs) args.addAll(['-map', '0:s?', '-c:s', 'copy']);
+    if (keepSubs) {
+      args.addAll(['-map', '0:s?']);
+      // Matroska cannot hold MP4 timed text (mov_text); convert those to SRT
+      // per stream and copy the rest. Unknown codecs (older MediaInfo) copy.
+      final codecs = media.subtitleCodecs;
+      if (codecs.length == media.subtitleCount && codecs.contains('mov_text')) {
+        for (var i = 0; i < codecs.length; i++) {
+          args.addAll(['-c:s:$i', codecs[i] == 'mov_text' ? 'srt' : 'copy']);
+        }
+      } else {
+        args.addAll(['-c:s', 'copy']);
+      }
+    }
     if (o.keepSubtitles && media.subtitleCount > 0 && !keepSubs) {
       warnings.add('Subtitles are only preserved in MKV output; they were dropped.');
     }
@@ -294,7 +309,12 @@ class CommandBuilder implements MediaCommandFactory {
         warnings.add('WebM requires Opus/Vorbis audio; using Opus.');
         mode = AudioMode.opus;
       }
-      if (aFilters.isNotEmpty) args.addAll(['-af', aFilters.join(',')]);
+      if (mode == AudioMode.opus && (o.container == OutputContainer.mov || o.container == OutputContainer.avi)) {
+        warnings.add('${o.container.label} cannot hold Opus audio; using ${o.container == OutputContainer.avi ? 'MP3' : 'AAC'}.');
+        mode = _defaultAudioFor(o.container);
+      }
+      final af = [...aFilters, if (mode == AudioMode.opus) opusChannelLayouts];
+      if (af.isNotEmpty) args.addAll(['-af', af.join(',')]);
       switch (mode) {
         case AudioMode.copy:
           args.addAll(['-c:a', 'copy']);
@@ -317,6 +337,11 @@ class CommandBuilder implements MediaCommandFactory {
   }
 
   static AudioMode _defaultAudioFor(OutputContainer c) => c == OutputContainer.webm ? AudioMode.opus : AudioMode.aac;
+
+  /// libopus only accepts the Vorbis channel layouts (mapping family -1/1);
+  /// `5.1(side)` from AC3/EAC3/DTS would fail with "Invalid channel layout".
+  /// Always the last stage of an Opus audio chain.
+  static const opusChannelLayouts = 'aformat=channel_layouts=7.1|5.1|5.0|quad|3.0|stereo|mono';
 
   List<String> _videoEncoderArgs(ConvertOptions o, MediaInfo media, Duration expected, List<String> warnings) {
     var backend = o.backend;
@@ -551,7 +576,8 @@ class CommandBuilder implements MediaCommandFactory {
     if (!media.hasAudio) throw const CommandException('The file has no audio track.');
     final aFilters = audioFilters(edit.copyWith(mute: false));
     final args = <String>[..._common, ..._inputTrim(edit.trim, media.duration), '-i', media.path, '-map', '0:a:0', '-vn', '-sn'];
-    if (aFilters.isNotEmpty && format != AudioExportFormat.copy) args.addAll(['-af', aFilters.join(',')]);
+    final af = format == AudioExportFormat.copy ? const <String>[] : [...aFilters, if (format == AudioExportFormat.opus) opusChannelLayouts];
+    if (af.isNotEmpty) args.addAll(['-af', af.join(',')]);
     final warnings = <String>[];
     if (aFilters.isNotEmpty && format == AudioExportFormat.copy) warnings.add('Speed/volume edits are ignored when copying the original audio stream.');
     switch (format) {
@@ -580,7 +606,23 @@ class CommandBuilder implements MediaCommandFactory {
   /// Escapes a path for an FFmpeg concat list (`file '...'`).
   static String concatListEntry(String path) => "file '${path.replaceAll("'", r"'\''")}'";
 
-  /// Lossless join: requires every input to share codecs/resolution.
+  static const fastMergeAudioMessage =
+      'Fast merge needs the same audio in every file (all with or all without audio, same codec, channels and sample rate). Use "Re-encode" merge instead.';
+
+  /// Whether two files can be stream-copy concatenated audio-wise: both
+  /// without audio, or the same first-audio codec, channel count and sample
+  /// rate (unknown sample rates are not compared). The concat demuxer takes
+  /// its streams from the first file only, so a mismatch loses or corrupts
+  /// audio. Shared with AndroidTaskBuilder.
+  static bool sameAudioLayout(MediaInfo a, MediaInfo b) {
+    if (a.hasAudio != b.hasAudio) return false;
+    if (!a.hasAudio) return true;
+    final x = a.audioStreams.first, y = b.audioStreams.first;
+    if (x.codec != y.codec || x.channels != y.channels) return false;
+    return x.sampleRate == null || y.sampleRate == null || x.sampleRate == y.sampleRate;
+  }
+
+  /// Lossless join: requires every input to share codecs/resolution and audio layout.
   @override
   BuiltCommand mergeCopy({required List<MediaInfo> inputs, required String listFile, required String output}) {
     if (inputs.length < 2) throw const CommandException('Select at least two videos to merge.');
@@ -590,6 +632,7 @@ class CommandBuilder implements MediaCommandFactory {
       if ((a == null) != (b == null) || (a != null && (a.codec != b!.codec || a.width != b.width || a.height != b.height))) {
         throw const CommandException('Fast merge needs identical codec and resolution in every file. Use "Re-encode" merge instead.');
       }
+      if (!sameAudioLayout(first, m)) throw const CommandException(fastMergeAudioMessage);
     }
     final total = inputs.fold(Duration.zero, (s, m) => s + m.duration);
     final list = inputs.map((m) => concatListEntry(m.path)).join('\n');

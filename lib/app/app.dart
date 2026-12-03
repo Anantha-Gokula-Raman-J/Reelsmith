@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/ai/ai.dart';
 import '../core/util/path_utils.dart';
 import '../features/editor/editor_page.dart';
 import '../features/editor/preview_player.dart';
@@ -17,16 +18,21 @@ import '../ui/widgets.dart';
 import 'app_controller.dart';
 import 'theme.dart';
 
-/// Makes the [AppController] (and the preview factory) available to the tree
-/// and rebuilds dependents when it notifies.
+/// Makes the [AppController] (and the preview factory and AI services)
+/// available to the tree and rebuilds dependents when it notifies.
 class AppScope extends InheritedNotifier<AppController> {
-  const AppScope({super.key, required AppController controller, required this.playerFactory, required super.child}) : super(notifier: controller);
+  const AppScope({super.key, required AppController controller, required this.playerFactory, required this.aiServices, required super.child})
+    : super(notifier: controller);
 
   final PreviewPlayerFactory playerFactory;
+
+  /// The assistant factory, key store and connection test (one per app).
+  final AiServices aiServices;
 
   static AppController of(BuildContext context) => context.dependOnInheritedWidgetOfExactType<AppScope>()!.notifier!;
   static AppController read(BuildContext context) => context.getInheritedWidgetOfExactType<AppScope>()!.notifier!;
   static PreviewPlayerFactory players(BuildContext context) => context.getInheritedWidgetOfExactType<AppScope>()!.playerFactory;
+  static AiServices ai(BuildContext context) => context.getInheritedWidgetOfExactType<AppScope>()!.aiServices;
 }
 
 /// Lets non-widget code (queue callbacks) show snackbars.
@@ -36,15 +42,22 @@ final messengerKey = GlobalKey<ScaffoldMessengerState>();
 final navigatorKey = GlobalKey<NavigatorState>();
 
 class ReelsmithApp extends StatelessWidget {
-  const ReelsmithApp({super.key, required this.controller, required this.playerFactory});
+  const ReelsmithApp({super.key, required this.controller, required this.playerFactory, this.ai});
   final AppController controller;
   final PreviewPlayerFactory playerFactory;
+
+  /// AI services (main.dart: OS secure storage). Null → an in-memory key
+  /// store, so widget tests that don't care about the assistant need nothing.
+  final AiServices? ai;
+
+  static final _fallbackAi = AiServices(secrets: MemorySecretStore());
 
   @override
   Widget build(BuildContext context) {
     return AppScope(
       controller: controller,
       playerFactory: playerFactory,
+      aiServices: ai ?? _fallbackAi,
       child: ListenableBuilder(
         listenable: controller,
         builder: (context, _) => MaterialApp(
@@ -139,15 +152,13 @@ class _HomeShellState extends State<HomeShell> {
       AppPage.queue => const QueuePage(),
       AppPage.settings => const SettingsPage(),
     };
-    final body = AnimatedSwitcher(
-      duration: Motion.of(context, Motion.fast),
-      switchInCurve: Motion.ease,
-      child: KeyedSubtree(key: ValueKey(c.page), child: page),
-    );
+    // One entrance per page (fade + 8 px rise); reduce-motion shows it at once.
+    final body = PageEntrance(key: ValueKey(c.page), child: page);
     if (isCompact(context)) return _CompactShell(body: body);
 
     final k = AppTokens.of(context);
     final scaffold = Scaffold(
+      backgroundColor: k.body,
       body: Stack(
         children: [
           Row(
@@ -160,16 +171,17 @@ class _HomeShellState extends State<HomeShell> {
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(0, Space.s2, Space.s2, Space.s2),
-                  // Astryx AppShell: the page sits on a raised surface above
-                  // the body background. A Material (not a decorated Container)
-                  // so ink splashes and ListTile backgrounds stay visible.
+                  // The page sits on a raised tonal surface above the canvas.
+                  // A Material (not a decorated Container) so ink splashes and
+                  // ListTile backgrounds stay visible.
                   child: DecoratedBox(
-                    decoration: BoxDecoration(borderRadius: Radii.containerAll, boxShadow: k.shadow(Elevation.low)),
+                    decoration: BoxDecoration(borderRadius: Radii.panelAll, boxShadow: k.shadow(Elevation.low)),
                     child: Material(
+                      key: const ValueKey('pageSurface'),
                       color: k.surface,
                       shape: RoundedRectangleBorder(
-                        borderRadius: Radii.containerAll,
-                        side: BorderSide(color: k.dark ? Colors.white.withValues(alpha: .08) : k.border),
+                        borderRadius: Radii.panelAll,
+                        side: BorderSide(color: k.dark ? Colors.white.withValues(alpha: .07) : k.border),
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: body,
@@ -214,8 +226,9 @@ class _HomeShellState extends State<HomeShell> {
   }
 }
 
-/// Phone layout: full-bleed page, a live progress strip while the queue is
-/// busy, and a Material 3 navigation bar with badges.
+/// Phone layout: full-bleed page, then (below it, never over it) a live
+/// progress pill while the queue is busy and a floating pill navigation bar
+/// that respects the bottom safe area.
 class _CompactShell extends StatelessWidget {
   const _CompactShell({required this.body});
   final Widget body;
@@ -224,50 +237,83 @@ class _CompactShell extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = AppScope.of(context);
     final t = Theme.of(context);
+    final k = AppTokens.of(context);
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: t.brightness == Brightness.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
       child: Scaffold(
-        backgroundColor: t.colorScheme.surface,
+        backgroundColor: k.surface,
         body: SafeArea(bottom: false, child: body),
         bottomNavigationBar: ListenableBuilder(
           listenable: c.queue,
           builder: (context, _) {
             final stats = c.queue.stats;
             final active = c.queue.jobs.where((j) => j.status.isActive).length;
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (stats.total > 0 && stats.isBusy && c.page != AppPage.queue)
-                  Material(
-                    key: const ValueKey('miniProgress'),
-                    color: AppTokens.of(context).muted,
-                    child: InkWell(
-                      onTap: () => c.go(AppPage.queue),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-                        child: PercentBar(value: stats.overall, label: 'Processing · ${stats.finished}/${stats.total} done', height: 4),
+            return Padding(
+              key: const ValueKey('phoneNav'),
+              padding: EdgeInsets.fromLTRB(Space.s3, Space.s2, Space.s3, Space.s2 + bottomInset),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (stats.total > 0 && stats.isBusy && c.page != AppPage.queue) ...[
+                    PressScale(
+                      child: Material(
+                        key: const ValueKey('miniProgress'),
+                        color: k.raised,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: Radii.containerAll,
+                          side: BorderSide(color: k.border),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: () => c.go(AppPage.queue),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(Space.s4, 10, Space.s4, Space.s3),
+                            child: PercentBar(value: stats.overall, label: 'Processing · ${stats.finished}/${stats.total} done', height: 4),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: Space.s2),
+                  ],
+                  DecoratedBox(
+                    decoration: BoxDecoration(borderRadius: Radii.pill, boxShadow: k.shadow(Elevation.med)),
+                    child: Material(
+                      color: k.raised,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: Radii.pill,
+                        side: BorderSide(color: k.dark ? Colors.white.withValues(alpha: .10) : k.border),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: MediaQuery.removePadding(
+                        context: context,
+                        removeBottom: true,
+                        child: NavigationBar(
+                          selectedIndex: _nav.indexWhere((n) => n.page == c.page),
+                          onDestinationSelected: (i) => c.go(_nav[i].page),
+                          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+                          animationDuration: Motion.of(context, Motion.medium),
+                          destinations: [
+                            for (final n in _nav)
+                              NavigationDestination(
+                                icon: Badge(
+                                  isLabelVisible: (n.page == AppPage.queue && active > 0) || (n.page == AppPage.library && c.items.isNotEmpty),
+                                  backgroundColor: n.page == AppPage.queue ? k.accent : k.inverted,
+                                  textColor: n.page == AppPage.queue ? k.onAccent : t.colorScheme.onInverseSurface,
+                                  label: Text(n.page == AppPage.queue ? '$active' : '${c.items.length}'),
+                                  child: Icon(n.icon),
+                                ),
+                                selectedIcon: Icon(n.selectedIcon),
+                                label: n.label,
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                Divider(height: 1, color: AppTokens.of(context).border),
-                NavigationBar(
-                  selectedIndex: _nav.indexWhere((n) => n.page == c.page),
-                  onDestinationSelected: (i) => c.go(_nav[i].page),
-                  labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-                  destinations: [
-                    for (final n in _nav)
-                      NavigationDestination(
-                        icon: Badge(
-                          isLabelVisible: (n.page == AppPage.queue && active > 0) || (n.page == AppPage.library && c.items.isNotEmpty),
-                          label: Text(n.page == AppPage.queue ? '$active' : '${c.items.length}'),
-                          child: Icon(n.icon),
-                        ),
-                        selectedIcon: Icon(n.selectedIcon),
-                        label: n.label,
-                      ),
-                  ],
-                ),
-              ],
+                ],
+              ),
             );
           },
         ),
@@ -276,8 +322,9 @@ class _CompactShell extends StatelessWidget {
   }
 }
 
-/// Astryx SideNav: brand header, primary action, nav items with a quiet
-/// selected fill, queue progress and engine status at the bottom.
+/// Desktop sidebar: compact and quiet — brand, a tonal "Add videos" (each
+/// page owns its own filled primary action), nav items with an accent
+/// indicator pill, and a status footer (queue progress + engine state).
 class _Sidebar extends StatelessWidget {
   const _Sidebar({required this.onAddFiles});
   final VoidCallback onAddFiles;
@@ -290,23 +337,23 @@ class _Sidebar extends StatelessWidget {
     final stats = c.queue.stats;
     final running = c.queue.jobs.where((j) => j.status.isActive).length;
     return SizedBox(
-      width: 236,
+      width: 224,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(Space.s3, Space.s5, Space.s3, Space.s3),
+        padding: const EdgeInsets.fromLTRB(Space.s3, Space.s5, Space.s3, Space.s4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: Space.s1),
+              padding: const EdgeInsets.symmetric(horizontal: Space.s2),
               child: Row(
                 children: [
-                  const BrandMark(size: 32),
+                  const BrandMark(size: 30),
                   const SizedBox(width: Space.s3),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(Brand.name, style: t.textTheme.titleMedium),
+                        Text(Brand.name, style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.3)),
                         Text('Video toolkit', style: t.textTheme.bodySmall),
                       ],
                     ),
@@ -314,17 +361,21 @@ class _Sidebar extends StatelessWidget {
                 ],
               ),
             ),
-            const SizedBox(height: Space.s5),
-            FilledButton.icon(
-              onPressed: c.toolStatus == ToolStatus.ready ? onAddFiles : null,
-              icon: const Icon(Icons.add_rounded, size: 20),
-              label: const Text('Add videos'),
+            const SizedBox(height: Space.s6),
+            PressScale(
+              child: FilledButton.tonalIcon(
+                key: const ValueKey('sidebarAdd'),
+                onPressed: c.toolStatus == ToolStatus.ready ? onAddFiles : null,
+                style: FilledButton.styleFrom(
+                  backgroundColor: k.raised,
+                  foregroundColor: k.textPrimary,
+                  side: BorderSide(color: k.border),
+                ),
+                icon: const Icon(Icons.add_rounded, size: 20),
+                label: const Text('Add videos'),
+              ),
             ),
             const SizedBox(height: Space.s5),
-            Padding(
-              padding: const EdgeInsets.only(left: Space.s3, bottom: Space.s2),
-              child: Text('WORKSPACE', style: t.textTheme.labelSmall?.copyWith(color: k.textDisabled)),
-            ),
             for (final n in _nav)
               Padding(
                 padding: const EdgeInsets.only(bottom: 2),
@@ -332,21 +383,26 @@ class _Sidebar extends StatelessWidget {
                   item: n,
                   selected: c.page == n.page,
                   badge: n.page == AppPage.queue && running > 0 ? '$running' : (n.page == AppPage.library && c.items.isNotEmpty ? '${c.items.length}' : null),
+                  badgeAccent: n.page == AppPage.queue,
                   onTap: () => c.go(n.page),
                 ),
               ),
             const Spacer(),
             if (stats.total > 0 && stats.isBusy) ...[
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: Radii.containerAll,
-                  onTap: () => c.go(AppPage.queue),
-                  child: Surface(
-                    elevation: Elevation.low,
-                    padding: const EdgeInsets.all(Space.s3),
-                    color: k.surface,
-                    child: PercentBar(value: stats.overall, label: '${stats.finished}/${stats.total} jobs', height: 5),
+              PressScale(
+                child: Material(
+                  color: k.raised,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: Radii.containerAll,
+                    side: BorderSide(color: k.border),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => c.go(AppPage.queue),
+                    child: Padding(
+                      padding: const EdgeInsets.all(Space.s3),
+                      child: PercentBar(value: stats.overall, label: '${stats.finished}/${stats.total} jobs', height: 5),
+                    ),
                   ),
                 ),
               ),
@@ -361,11 +417,12 @@ class _Sidebar extends StatelessWidget {
 }
 
 class _NavTile extends StatefulWidget {
-  const _NavTile({required this.item, required this.selected, required this.onTap, this.badge});
+  const _NavTile({required this.item, required this.selected, required this.onTap, this.badge, this.badgeAccent = false});
   final _NavItem item;
   final bool selected;
   final VoidCallback onTap;
   final String? badge;
+  final bool badgeAccent;
 
   @override
   State<_NavTile> createState() => _NavTileState();
@@ -379,45 +436,62 @@ class _NavTileState extends State<_NavTile> {
     final t = Theme.of(context);
     final k = AppTokens.of(context);
     final sel = widget.selected;
+    final d = Motion.of(context, Motion.fast);
     return Tooltip(
       message: widget.item.shortcut,
       child: MouseRegion(
+        cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hover = true),
         onExit: (_) => setState(() => _hover = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: Motion.of(context, Motion.fast),
-            curve: Motion.ease,
-            height: ControlSize.md + 2,
-            padding: const EdgeInsets.symmetric(horizontal: Space.s3),
-            decoration: BoxDecoration(
-              color: sel ? (k.dark ? Neutral.n25 : Neutral.n100) : (_hover ? k.overlayHover : Colors.transparent),
-              borderRadius: Radii.elementAll,
-              boxShadow: sel && !k.dark ? k.shadow(Elevation.low) : null,
-              border: sel && k.dark ? Border.all(color: Colors.white.withValues(alpha: .08)) : null,
-            ),
-            child: Row(
-              children: [
-                Icon(sel ? widget.item.selectedIcon : widget.item.icon, size: 20, color: sel ? k.textPrimary : k.textSecondary),
-                const SizedBox(width: Space.s3),
-                Expanded(
-                  child: Text(
-                    widget.item.label,
-                    style: t.textTheme.bodyMedium?.copyWith(fontWeight: sel ? FontWeight.w600 : FontWeight.w500, color: sel ? k.textPrimary : k.textSecondary),
+        child: PressScale(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: d,
+              curve: Motion.ease,
+              height: ControlSize.md + 2,
+              padding: const EdgeInsets.only(right: Space.s3),
+              decoration: BoxDecoration(color: sel ? k.overlayPressed : (_hover ? k.overlayHover : Colors.transparent), borderRadius: Radii.elementAll),
+              child: Row(
+                children: [
+                  // Accent indicator pill.
+                  AnimatedContainer(
+                    key: sel ? const ValueKey('navIndicator') : null,
+                    duration: d,
+                    curve: Motion.ease,
+                    width: 3,
+                    height: sel ? 18 : 0,
+                    margin: const EdgeInsets.only(right: Space.s3 - 3),
+                    decoration: BoxDecoration(color: k.accent, borderRadius: Radii.pill),
                   ),
-                ),
-                if (widget.badge != null)
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
-                    decoration: BoxDecoration(color: sel ? k.accent : k.accentMuted, borderRadius: Radii.pill),
+                  Icon(sel ? widget.item.selectedIcon : widget.item.icon, size: 20, color: sel ? k.textAccent : k.textSecondary),
+                  const SizedBox(width: Space.s3),
+                  Expanded(
                     child: Text(
-                      widget.badge!,
-                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: sel ? k.onAccent : k.textPrimary),
+                      widget.item.label,
+                      style: t.textTheme.bodyMedium?.copyWith(
+                        fontWeight: sel ? FontWeight.w600 : FontWeight.w500,
+                        color: sel ? k.textPrimary : k.textSecondary,
+                      ),
                     ),
                   ),
-              ],
+                  if (widget.badge != null)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                      decoration: BoxDecoration(color: widget.badgeAccent ? k.accent : k.accentMuted, borderRadius: Radii.pill),
+                      child: Text(
+                        widget.badge!,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: widget.badgeAccent ? k.onAccent : k.textPrimary,
+                          fontFeatures: tabular,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -440,10 +514,10 @@ class _ToolStatusLine extends StatelessWidget {
     };
     final hw = (controller.engine?.anyHardware ?? false) && controller.caps.backendChoice;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: Space.s1),
+      padding: const EdgeInsets.symmetric(horizontal: Space.s2),
       child: Row(
         children: [
-          StatusDot(tone: tone),
+          StatusDot(tone: tone, size: 7),
           const SizedBox(width: Space.s2),
           Expanded(
             child: Text(
@@ -467,13 +541,13 @@ class _DropOverlay extends StatelessWidget {
     return Positioned.fill(
       child: IgnorePointer(
         child: Container(
-          color: k.body.withValues(alpha: 0.88),
+          color: k.body.withValues(alpha: 0.9),
           padding: const EdgeInsets.all(Space.s6),
           child: Container(
             decoration: BoxDecoration(
-              border: Border.all(color: k.focusRing, width: 2),
+              border: Border.all(color: k.accent, width: 2),
               borderRadius: Radii.pageAll,
-              color: k.infoMuted.withValues(alpha: .25),
+              color: k.accentTint.withValues(alpha: .35),
             ),
             child: const EmptyState(icon: Icons.file_download_rounded, title: 'Drop to add', message: 'Video files and folders are added to your media list.'),
           ),

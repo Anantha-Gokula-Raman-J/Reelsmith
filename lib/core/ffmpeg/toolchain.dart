@@ -1,13 +1,14 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../models/media_info.dart';
 import '../models/options.dart';
 import '../util/path_utils.dart';
 import 'command_builder.dart';
+import 'process_timeout.dart';
 
 /// Locates (or extracts) ffmpeg/ffprobe and probes media + hardware.
 class FfmpegToolchain {
@@ -27,21 +28,29 @@ class FfmpegToolchain {
   ///  2. Legacy: extracted copy in %LOCALAPPDATA%\Reelsmith\bin from a bundled
   ///     asset (only if a build still declares the asset)
   ///  3. `ffmpeg` on PATH
-  static Future<FfmpegToolchain> locate({void Function(String)? onStatus}) async {
-    final exeDir = dirName(Platform.resolvedExecutable);
-    final besideFf = joinPath(exeDir, 'ffmpeg.exe');
-    final besideFp = joinPath(exeDir, 'ffprobe.exe');
+  ///
+  /// [exeDir], [binDir] and [bundle] default to the app's folder,
+  /// `%LOCALAPPDATA%\Reelsmith\bin` and [rootBundle] (overridable for tests).
+  static Future<FfmpegToolchain> locate({
+    void Function(String)? onStatus,
+    @visibleForTesting String? exeDir,
+    @visibleForTesting String? binDir,
+    @visibleForTesting AssetBundle? bundle,
+  }) async {
+    final appDir = exeDir ?? dirName(Platform.resolvedExecutable);
+    final besideFf = joinPath(appDir, 'ffmpeg.exe');
+    final besideFp = joinPath(appDir, 'ffprobe.exe');
     if (File(besideFf).existsSync() && File(besideFp).existsSync()) {
       return FfmpegToolchain(ffmpegPath: besideFf, ffprobePath: besideFp);
     }
-    final binDir = joinPath(appDataDir(), 'bin');
-    Directory(binDir).createSync(recursive: true);
-    final ff = joinPath(binDir, 'ffmpeg.exe');
-    final fp = joinPath(binDir, 'ffprobe.exe');
+    final bin = binDir ?? joinPath(appDataDir(), 'bin');
+    Directory(bin).createSync(recursive: true);
+    final ff = joinPath(bin, 'ffmpeg.exe');
+    final fp = joinPath(bin, 'ffprobe.exe');
     try {
       onStatus?.call('Preparing FFmpeg…');
-      await _extractIfChanged('assets/ffmpeg/ffmpeg.exe', ff);
-      await _extractIfChanged('assets/ffmpeg/ffprobe.exe', fp);
+      await _extractIfChanged(bundle ?? rootBundle, 'assets/ffmpeg/ffmpeg.exe', ff);
+      await _extractIfChanged(bundle ?? rootBundle, 'assets/ffmpeg/ffprobe.exe', fp);
       return FfmpegToolchain(ffmpegPath: ff, ffprobePath: fp);
     } catch (_) {
       // Assets missing (dev builds without binaries): fall back to PATH.
@@ -49,8 +58,8 @@ class FfmpegToolchain {
     }
   }
 
-  static Future<void> _extractIfChanged(String asset, String target) async {
-    final data = await rootBundle.load(asset);
+  static Future<void> _extractIfChanged(AssetBundle bundle, String asset, String target) async {
+    final data = await bundle.load(asset);
     final file = File(target);
     if (file.existsSync() && file.lengthSync() == data.lengthInBytes) return;
     // Write to a temp name then rename so a crash never leaves a truncated exe.
@@ -111,7 +120,8 @@ class FfmpegToolchain {
   Future<bool> _testEncode(String encoder, EncoderBackend backend) async {
     try {
       final pix = backend == EncoderBackend.nvenc ? 'yuv420p' : 'nv12';
-      final r = await Process.run(ffmpegPath, [
+      // A hung GPU driver must not leave ffmpeg running: the timeout kills it.
+      final r = await runWithTimeout(ffmpegPath, timeout: const Duration(seconds: 15), [
         '-hide_banner',
         '-nostdin',
         '-loglevel',
@@ -129,7 +139,7 @@ class FfmpegToolchain {
         '-f',
         'null',
         '-',
-      ]).timeout(const Duration(seconds: 15));
+      ]);
       return r.exitCode == 0;
     } catch (_) {
       return false;
@@ -140,18 +150,16 @@ class FfmpegToolchain {
 
   bool get anyHardware => available.values.any((s) => s.any((b) => b.isHardware));
 
+  /// ffprobe is killed after this (a hung share must not leave it running).
+  Duration probeTimeout = const Duration(seconds: 30);
+
   Future<MediaInfo> probe(String path) async {
-    final r = await Process.run(
-      ffprobePath,
-      ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', path],
-      stdoutEncoding: const Utf8Codec(allowMalformed: true),
-      stderrEncoding: const Utf8Codec(allowMalformed: true),
-    ).timeout(const Duration(seconds: 30));
+    final r = await runWithTimeout(ffprobePath, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', path], timeout: probeTimeout);
     if (r.exitCode != 0) {
-      final msg = r.stderr.toString().trim();
+      final msg = r.stderr.trim();
       throw ProbeException(msg.isEmpty ? 'Unsupported or corrupt file' : msg.split('\n').last);
     }
-    return MediaInfo.parse(path, r.stdout.toString());
+    return MediaInfo.parse(path, r.stdout);
   }
 }
 

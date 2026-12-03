@@ -68,7 +68,8 @@ No dependencies beyond `dart:convert`.
 - Bit depth from `bits_per_raw_sample` or `p10le`-style pix_fmt (:203–210)
 - Interlaced when `field_order` not progressive/unknown
 - Sizes parsed as Dart int (64-bit) — files > 4 GiB OK
-- `ConvertOptions.fromJson` clamps customQuality 0–51, target size 0.5–100000, audio 32–512 kbps and calls `normalized()` (options.dart:185–203)
+- `subtitleCodecs`: codec name per subtitle stream (ffprobe `codec_name`) in source order; default `const []` so existing constructors/`fromAndroid` stay valid (empty = unknown, builder copies); `subtitleCount` unchanged
+- `ConvertOptions.fromJson` clamps customQuality 0–63 (AV1/VP9 scale; `CommandBuilder.qualityValue` clamps H.264/HEVC to 51), target size 0.5–100000, audio 32–512 kbps and calls `normalized()` (options.dart:185–203)
 - `EditSpec.validate`: start ≥ 0, end > start, end ≤ duration + 50 ms, length ≥ 100 ms, rotation multiple of 90, speed 0.25–4, volume 0–3, fps 1–240, scale 16–8640, crop inside frame (edit_spec.dart:104–125)
 - `TrimRange.coversAll` tolerances: start ≤ 20 ms, |total − end| ≤ 40 ms (:20)
 - Trim alone does not set `needsVideoFilter` (stream copy can still trim) (:90)
@@ -81,3 +82,4 @@ No dependencies beyond `dart:convert`.
 |---|---|---|---|
 | 2026-11-15 | no-vcs | Initial spec generated | all |
 | 2026-11-15 | no-vcs | Added MediaInfo.fromAndroid, codecFromMime, displayName/name; line refs refreshed | MediaInfo |
+| 2026-12-03 | no-vcs | Audit 02: `MediaInfo.subtitleCodecs` (#4, backward compatible); customQuality round trip up to 63 (#13); EditSpec order comment now flip → rotate (#5). media_info.dart refs after :33 shift by ~+7 | MediaInfo.parse, ConvertOptions.fromJson |

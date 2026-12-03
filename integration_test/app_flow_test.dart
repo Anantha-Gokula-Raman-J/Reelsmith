@@ -136,6 +136,39 @@ void main() {
     expect(find.text('Saved to your shared folders'), findsOneWidget);
   });
 
+  testWidgets('AI chat (on-device assistant): typed request → validated edits → Media3 export', (tester) async {
+    final c = await launch(tester);
+    expect(c.settings.aiEffectiveMode.name, 'offline', reason: 'fresh install uses the on-device assistant (nothing is sent)');
+    await c.addPaths(['$samples/Landscape clip.mp4']);
+    await pumpUntil(tester, () => c.items.every((i) => !i.probing));
+    c.openInEditor(c.items.single);
+    await pumpUntil(tester, () => find.byKey(const ValueKey('aiInput')).evaluate().isNotEmpty, timeout: const Duration(seconds: 20));
+    await tester.pump(const Duration(milliseconds: 500));
+    messengerKey.currentState?.clearSnackBars();
+
+    await tester.enterText(find.byKey(const ValueKey('aiInput')), 'trim from 0:01 to 0:05, speed up 2x and export as mp4');
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('aiSend')));
+    await pumpUntil(tester, () => c.queue.jobs.isNotEmpty && find.byKey(const ValueKey('aiWorking')).evaluate().isEmpty, timeout: const Duration(seconds: 30));
+    await tester.pump(const Duration(milliseconds: 300));
+
+    final s = tester.state<EditorViewState>(find.byType(EditorView));
+    expect(s.state.edit.trim?.start, const Duration(seconds: 1));
+    expect(s.state.edit.trim?.end, const Duration(seconds: 5));
+    expect(s.state.edit.speed, 2.0);
+    expect(find.byKey(const ValueKey('aiReviewBar')), findsOneWidget, reason: 'AI changes wait for Accept / Reject');
+    await tester.tap(find.byKey(const ValueKey('aiAccept')));
+    await tester.pump();
+
+    final job = c.queue.jobs.single;
+    expect(job.expectedDuration, const Duration(seconds: 2), reason: '4 s trimmed range at 2x');
+    await pumpUntil(tester, () => !c.queue.isBusy);
+    outputs.add(job.outputPath);
+    expect(job.status, JobStatus.done, reason: '${job.title}: ${job.message}');
+    final probed = await c.engine!.probe(job.outputPath);
+    expect(probed.duration.inMilliseconds, closeTo(2000, 300));
+  });
+
   testWidgets('player: real ExoPlayer autoplays, seeks, rotates, loops, next, fullscreen', (tester) async {
     final c = await launch(tester);
     await c.addPaths(['$samples/Landscape clip.mp4', '$samples/Portrait rotated.mp4']);

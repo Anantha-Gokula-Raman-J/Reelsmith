@@ -48,3 +48,4 @@ keep-original-if-not-smaller). Depends on: core models, `CommandBuilder.encoderN
 |---|---|---|---|
 | 2026-11-15 | no-vcs | Initial spec generated | all |
 | 2026-11-15 | no-vcs | Options filtered by engine capabilities; `set` sanitizes via caps; line refs refreshed | ConvertOptionsPanel.build |
+| 2026-12-03 | no-vcs | Redesign: `SectionLabel("Quality")`, quality tiles selected with accent ring + accent tint, "Recommended" accent badge | ConvertOptionsPanel.build, _QualityTile.build |

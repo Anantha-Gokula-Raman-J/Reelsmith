@@ -197,6 +197,89 @@ void main() {
       expect(q.jobs, isEmpty);
     });
 
+    test('audit #11: retry is refused when a newer job owns the same output', () async {
+      final exec = FakeExecutor(exitCodes: [1]);
+      final q = JobQueue(exec, notifyInterval: Duration.zero);
+      final a = job('x.mp4');
+      q.add(a);
+      await drain(q);
+      expect(a.status, JobStatus.failed);
+      // The user converts x again: the planner hands out the same (now free) path.
+      exec.hold = true;
+      final b = job('x.mp4');
+      q.add(b);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(b.status, JobStatus.running);
+      expect(q.retry(a), isFalse);
+      expect(a.status, JobStatus.failed, reason: 'two jobs must never write one file');
+      expect(a.message, contains('retry'));
+      exec
+        ..hold = false
+        ..releaseAll();
+      await drain(q);
+      expect(b.status, JobStatus.done);
+      // B's finished output is protected as well: a failing retry of A would delete it.
+      expect(q.retry(a), isFalse);
+      expect(File(b.outputPath).existsSync(), isTrue);
+      // Once B is gone from the list, retry works again.
+      q.remove(b);
+      expect(q.retry(a), isTrue);
+      await drain(q);
+      expect(a.status, JobStatus.done);
+    });
+
+    test('audit #12: cancelled frame export removes its frames and folder; foreign files survive', () async {
+      final exec = FakeExecutor()..hold = true;
+      final q = JobQueue(exec, notifyInterval: Duration.zero);
+      Job framesJob(String name) {
+        final dir = '${tmp.path}\\$name';
+        return Job(
+          id: name,
+          kind: JobKind.frames,
+          title: name,
+          inputPaths: ['${tmp.path}\\clip.mp4'],
+          outputPath: dir,
+          outputIsDirectory: true,
+          command: BuiltCommand(args: ['-i', 'clip.mp4', '$dir\\frame_%05d.png'], expectedDuration: const Duration(seconds: 10)),
+        );
+      }
+
+      final a = framesJob('clip_frames'), b = framesJob('other_frames');
+      q.addAll([a, b]);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(a.status, JobStatus.running);
+      for (var i = 1; i <= 3; i++) {
+        File('${a.outputPath}\\frame_0000$i.png').writeAsBytesSync([1]);
+      }
+      q.cancel(a);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(a.status, JobStatus.cancelled);
+      expect(Directory(a.outputPath).existsSync(), isFalse, reason: 'no partial frames may be left behind');
+
+      // A folder that also holds an unrelated file keeps that file (and itself).
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(b.status, JobStatus.running);
+      File('${b.outputPath}\\frame_00001.jpg').writeAsBytesSync([1]);
+      File('${b.outputPath}\\notes.txt').writeAsStringSync('mine');
+      q.cancel(b);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(File('${b.outputPath}\\frame_00001.jpg').existsSync(), isFalse);
+      expect(File('${b.outputPath}\\notes.txt').existsSync(), isTrue);
+    });
+
+    test('activeInputs lists the sources of unfinished jobs only', () async {
+      final exec = FakeExecutor(exitCodes: [0])..hold = true;
+      final q = JobQueue(exec, notifyInterval: Duration.zero);
+      final a = job('a.mp4'), b = job('b.mp4');
+      q.addAll([a, b]);
+      expect(q.activeInputs, {...a.inputPaths, ...b.inputPaths});
+      exec
+        ..hold = false
+        ..releaseAll();
+      await drain(q);
+      expect(q.activeInputs, isEmpty);
+    });
+
     test('onQueueDrained fires when the last job finishes', () async {
       final q = JobQueue(FakeExecutor(), notifyInterval: Duration.zero);
       final drained = Completer<QueueStats>();
@@ -246,6 +329,25 @@ void main() {
         reserved: {},
       );
       expect(j.outputPath, r'C:\Videos\clip (compressed).mp4');
+    });
+
+    test('audit #1: overwrite never targets another protected source (a.mkv next to a.mp4)', () {
+      existing.addAll([r'c:\v\a.mkv', r'c:\v\a.mp4']);
+      final mkv = Fixtures.media(r'C:\v\a.mkv');
+      const same = OutputSettings(location: OutputLocation.sameFolder, overwrite: OverwritePolicy.overwrite);
+      final j = f.convert(media: mkv, options: const ConvertOptions(), out: same, reserved: {}, protectedPaths: [r'C:\v\a.mp4']);
+      expect(j.outputPath, isNot(equalsIgnoringCase(r'C:\v\a.mp4')));
+      expect(j.outputPath, r'C:\v\a (compressed).mp4');
+      // Even when "(compressed)" is itself a protected source, a free name is picked.
+      final k = f.convert(media: mkv, options: const ConvertOptions(), out: same, reserved: {}, protectedPaths: [r'C:\v\a.mp4', r'C:\v\A (compressed).mp4']);
+      expect(k.outputPath, r'C:\v\a (compressed) (2).mp4');
+      // Every factory method honours protectedPaths.
+      final audio = f.audio(media: mkv, format: AudioExportFormat.mp3, bitrateKbps: 192, out: same, reserved: {}, protectedPaths: [r'C:\v\a.mp3']);
+      expect(audio.outputPath, r'C:\v\a (compressed).mp3');
+      final gif = f.animated(media: mkv, gif: const GifOptions(), out: same, reserved: {}, protectedPaths: [r'C:\v\a.gif']);
+      expect(gif.outputPath, r'C:\v\a (compressed).gif');
+      // Without protection the overwrite policy keeps the plain name (unchanged behaviour).
+      expect(f.convert(media: mkv, options: const ConvertOptions(), out: same, reserved: {}).outputPath, r'C:\v\a.mp4');
     });
 
     test('rename policy avoids existing and reserved names', () {
@@ -396,7 +498,7 @@ void main() {
       File(path).writeAsStringSync('{"convert":{"container":"zip","codec":"h264","customQuality":999},"concurrency":99,"gif":{"fps":-4}}');
       final l = SettingsStore(path).load();
       expect(l.convert.container, OutputContainer.mp4);
-      expect(l.convert.customQuality, 51);
+      expect(l.convert.customQuality, 63, reason: 'clamped to the widest (AV1/VP9) scale; the builder clamps per codec');
       expect(l.concurrency, 4);
       expect(l.gif.fps, 1);
       File(path).writeAsStringSync('{{{{');

@@ -53,3 +53,4 @@ Depends on: core (`JobQueue`, `Job`), app (`AppScope`, `AppController`), ui widg
 |---|---|---|---|
 | 2026-11-15 | no-vcs | Initial spec generated | all |
 | 2026-11-15 | no-vcs | Phone header + `_JobMenu`; engine-delegated open/reveal/share; `isRunnable` retry rule; line refs refreshed | QueuePage.build, JobTile.build, _JobMenu.build |
+| 2026-12-03 | no-vcs | Redesign: `PageHeader` (title + context, secondary actions only), hero overall % (displaySmall), job kind `IconDisc` tinted by status, filled "Go to Media" as the empty-state primary | QueuePage.build, JobTile.build |

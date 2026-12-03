@@ -146,6 +146,21 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  bool _revealAiSettings = false;
+
+  /// Opens Settings scrolled to the AI assistant section ("Add key" in the editor).
+  void openAiSettings() {
+    _revealAiSettings = true;
+    go(AppPage.settings);
+  }
+
+  /// True once after [openAiSettings]; the Settings page scrolls to the AI section.
+  bool takeAiSettingsReveal() {
+    final r = _revealAiSettings;
+    _revealAiSettings = false;
+    return r;
+  }
+
   // ---------------------------------------------------------------------------
   // Library
   // ---------------------------------------------------------------------------
@@ -292,6 +307,11 @@ class AppController extends ChangeNotifier {
     return jobs;
   }
 
+  /// Paths no new output may take (rule 3): every library source plus the
+  /// inputs of unfinished jobs, so e.g. `a.mkv` → MP4 never overwrites a
+  /// library `a.mp4` even with "Same folder" + "Overwrite".
+  Set<String> get _protectedPaths => {...items.map((i) => i.path), ...queue.activeInputs};
+
   List<Job> convert(List<LibraryItem> targets, {EditSpec edit = EditSpec.empty, ConvertOptions? options}) {
     final jobs = <Job>[];
     for (final t in targets.where((t) => t.usable)) {
@@ -301,6 +321,7 @@ class AppController extends ChangeNotifier {
           options: options ?? _settings.convert,
           out: _settings.output,
           reserved: {...queue.reservedOutputs, ...jobs.map((j) => j.outputPath)},
+          protectedPaths: _protectedPaths,
           edit: edit,
         ),
       );
@@ -308,27 +329,52 @@ class AppController extends ChangeNotifier {
     return _enqueue(jobs);
   }
 
-  Job animated(LibraryItem item, {EditSpec edit = EditSpec.empty, GifOptions? gif}) =>
-      _enqueue([factory.animated(media: item.info!, gif: gif ?? _settings.gif, out: _settings.output, reserved: queue.reservedOutputs, edit: edit)]).first;
+  Job animated(LibraryItem item, {EditSpec edit = EditSpec.empty, GifOptions? gif}) => _enqueue([
+    factory.animated(
+      media: item.info!,
+      gif: gif ?? _settings.gif,
+      out: _settings.output,
+      reserved: queue.reservedOutputs,
+      protectedPaths: _protectedPaths,
+      edit: edit,
+    ),
+  ]).first;
 
   Job snapshot(LibraryItem item, Duration at, {EditSpec edit = EditSpec.empty}) => _enqueue([
-    factory.snapshot(media: item.info!, at: at, format: _settings.snapshotFormat, out: _settings.output, reserved: queue.reservedOutputs, edit: edit),
+    factory.snapshot(
+      media: item.info!,
+      at: at,
+      format: _settings.snapshotFormat,
+      out: _settings.output,
+      reserved: queue.reservedOutputs,
+      protectedPaths: _protectedPaths,
+      edit: edit,
+    ),
   ]).first;
 
   Job frames(LibraryItem item, Duration every, {EditSpec edit = EditSpec.empty}) => _enqueue([
-    factory.frames(media: item.info!, every: every, format: _settings.snapshotFormat, out: _settings.output, reserved: queue.reservedOutputs, edit: edit),
+    factory.frames(
+      media: item.info!,
+      every: every,
+      format: _settings.snapshotFormat,
+      out: _settings.output,
+      reserved: queue.reservedOutputs,
+      protectedPaths: _protectedPaths,
+      edit: edit,
+    ),
   ]).first;
 
-  List<Job> extractAudio(List<LibraryItem> targets, {EditSpec edit = EditSpec.empty}) {
+  List<Job> extractAudio(List<LibraryItem> targets, {EditSpec edit = EditSpec.empty, AudioExportFormat? format}) {
     final jobs = <Job>[];
     for (final t in targets.where((t) => t.usable)) {
       jobs.add(
         factory.audio(
           media: t.info!,
-          format: _settings.audioFormat,
+          format: format ?? _settings.audioFormat,
           bitrateKbps: _settings.audioBitrateKbps,
           out: _settings.output,
           reserved: {...queue.reservedOutputs, ...jobs.map((j) => j.outputPath)},
+          protectedPaths: _protectedPaths,
           edit: edit,
         ),
       );
@@ -343,6 +389,7 @@ class AppController extends ChangeNotifier {
       options: _settings.convert,
       out: _settings.output,
       reserved: queue.reservedOutputs,
+      protectedPaths: _protectedPaths,
     ),
   ]).first;
 

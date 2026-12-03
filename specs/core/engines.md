@@ -6,7 +6,7 @@ Platform abstraction for media work. `MediaEngine` (media_engine.dart:99) is the
 contract both platforms implement: command factory, executor, probe,
 thumbnails, capabilities, output roots, file actions. `EngineCapabilities`
 (:16) lists what the UI may offer and `sanitize` clamps persisted options.
-`FfmpegEngine` (ffmpeg_engine.dart:13) wraps the Windows FFmpeg toolchain.
+`FfmpegEngine` (ffmpeg_engine.dart:22) wraps the Windows FFmpeg toolchain.
 `AndroidTaskBuilder` (android_task_builder.dart:18) is the pure Android
 counterpart of `CommandBuilder`: it implements `MediaCommandFactory` and emits
 task maps (`BuiltCommand.task`) executed by the Kotlin engine.
@@ -22,8 +22,9 @@ Depends on: core/ffmpeg (CommandBuilder, executor, toolchain, thumbnails), core/
 | `EngineCapabilities.ffmpeg` (static) | media_engine.dart (after :55) | Full capability set (Windows, tests) |
 | `OutputRoots` | media_engine.dart:90 | videos / pictures / music folders (Android) |
 | `EngineException` | media_engine.dart:7 | Engine start failure message |
-| `FfmpegEngine.create` | ffmpeg_engine.dart:28 | locate → verify → probeHardware |
-| `FfmpegEngine.open` / `reveal` / `share` | ffmpeg_engine.dart:72, :79, :90 | explorer.exe (share = reveal) |
+| `FfmpegEngine.create` | ffmpeg_engine.dart:40 | locate → verify → probeHardware; optional `@visibleForTesting` `locate` (default `FfmpegToolchain.locate`) |
+| `FfmpegEngine` ctor | ffmpeg_engine.dart:23 | Optional `@visibleForTesting` `startProcess` (default `Process.start`, used by open/reveal) and `thumbnailDir` (default `%TEMP%Reelsmith	humbs`) |
+| `FfmpegEngine.open` / `reveal` / `share` | ffmpeg_engine.dart:87, :94, :105 | explorer.exe (share = reveal) |
 | `AndroidTaskBuilder.convert` | android_task_builder.dart:110 | `transform` task: mime, bitrate(+mode), targetBytes, outHeight, trim, crop NDC, geometry, scale, fps, speed, volume, transmux |
 | `AndroidTaskBuilder.animated` | android_task_builder.dart:183 | `gif` task |
 | `AndroidTaskBuilder.snapshot` | android_task_builder.dart:215 | `snapshot` task |
@@ -74,12 +75,14 @@ Depends on: core/ffmpeg (CommandBuilder, executor, toolchain, thumbnails), core/
 - `outputSize` rounds odd dims down to even; rotation 90/270 swaps (:57–68)
 - `removeAudio` when muted, `AudioMode.none` or no audio; `audioMime` only for `AudioMode.aac`
 - Deinterlace not available on Android → warning only
-- GIF: WebP rejected; fps 1–50, colors 2–256; long clips (>30 s) warn
+- GIF: WebP rejected; fps 1–50, colors 2–256; long clips (>30 s) warn; raw frame estimate `gifWorkingBytes` (output size after crop/rotation, width capped at source × 4 B × output s × fps) above `gifBudgetBytes` (1 GiB) → CommandException "This GIF is too large for the phone … Trim the clip or choose a smaller width or frame rate."
 - extractAudio: only M4A; mute ignored for audio export; speed/volume applied
-- mergeCopy needs identical codec/resolution; mergeReencode falls back to H.264 when chosen codec unavailable; lossless/target-size merge quality → visually lossless; canvas = first clip size
+- mergeCopy needs identical codec/resolution **and** the same audio (`CommandBuilder.sameAudioLayout`: all/none with audio, codec, channels, sample rate) — a transmuxed sequence can't mix e.g. the mono 44.1 kHz silent pad track with stereo 48 kHz AAC; mergeReencode falls back to H.264 when chosen codec unavailable; lossless/target-size merge quality → visually lossless; canvas = first clip size
 - `FfmpegEngine.share` = reveal (no Windows share sheet)
 
 ## 6. History
 | Date | Commit | Change | Affected methods |
 |---|---|---|---|
 | 2026-11-15 | no-vcs | Initial spec (Android platform work) | all |
+| 2026-12-03 | no-vcs | Audit 02: GIF frame budget (`gifWorkingBytes`, `gifBudgetBytes`) (#9); fast merge audio check (#10); FFmpeg toolchain probe/test-encode/thumbnails kill the child on timeout (`runWithTimeout`, process_timeout.dart) (#13) | AndroidTaskBuilder.animated/mergeCopy, FfmpegToolchain.probe/_testEncode, ThumbnailService.frame |
+| 2026-12-04 | no-vcs | FfmpegEngine test seams: optional `startProcess`, `thumbnailDir`, `create(locate:)` (all `@visibleForTesting`, defaults unchanged); line refs refreshed | FfmpegEngine ctor/create/open/reveal/share |

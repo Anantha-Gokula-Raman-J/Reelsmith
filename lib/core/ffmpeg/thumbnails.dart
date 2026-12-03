@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../util/path_utils.dart';
 import 'command_builder.dart';
+import 'process_timeout.dart';
 
 /// Generates and caches small JPEG frames for posters and the timeline
 /// filmstrip. Cache key = path + size + mtime, so edited files refresh.
@@ -53,7 +54,8 @@ class ThumbnailService {
       try {
         Directory(cacheDir).createSync(recursive: true);
         final args = const CommandBuilder().thumbnail(input: input, at: at, height: height, output: out);
-        final r = await Process.run(ffmpegPath, args).timeout(const Duration(seconds: 20));
+        // A timeout kills ffmpeg instead of leaving it running.
+        final r = await runWithTimeout(ffmpegPath, args, timeout: const Duration(seconds: 20));
         return r.exitCode == 0 && File(out).existsSync() ? out : null;
       } catch (_) {
         return null;

@@ -24,10 +24,15 @@ flowchart TD
     Q[Queue] --> Ctl
     Set[Settings] --> Ctl
     Pl[Player] --> Ctl
+    Ed -- AI tab --> AS[AssistantService · core/ai]
     Ed -- playback --> PP[PreviewPlayer]
     Pl -- playback --> PP
     DS[ui/tokens.dart · Astryx theme] -.styles.-> Lib
   end
+  AS -- text only, PrivacyGuard --> TR[ChatTransport · OpenAI-compatible / Anthropic / OfflinePlanner]
+  AS -- validated tool calls --> REG[AiToolRegistry + AiToolExecutor] --> HOST[AiEditorHost = EditorViewState]
+  HOST --> Ctl
+  AS -.keys.-> SS[(SecretStore · Keystore / Credential Manager)]
   Ctl[AppController] --> JF[JobFactory · output planning]
   Ctl --> JQ[JobQueue · concurrency · cancel · fallback]
   Ctl --> EN[MediaEngine]
@@ -47,7 +52,7 @@ flowchart TD
 
 Dependency rule: arrows point down. `core/` never imports `app/`, `features/`
 or `platform/`; `command_builder.dart`, `android_task_builder.dart` and
-`progress_parser.dart` do no I/O.
+`progress_parser.dart` do no I/O. `core/ai` imports only `core/` (models, engine caps, settings) and Flutter foundation; the editor implements `AiEditorHost` and the UI only renders `AssistantService`.
 
 ## Engine contract (`lib/core/engine/media_engine.dart`)
 
@@ -94,6 +99,31 @@ widgets read `AppController.caps` to hide unsupported choices.
 * Every task path catches exceptions and reports a job failure — nothing may
   escape a posted runnable.
 
+### AI chat editing (`lib/core/ai`, `lib/features/assistant`)
+Editor AI tab → `AssistantService.send` → per round: system prompt + clip
+JSON (`AiClipState.describe`, no file name/path) + trimmed history + tool
+schemas → `PrivacyGuard` (text only) → `ChatTransport` (`OpenAiCompatibleTransport`
+for OpenAI/Gemini/OpenRouter/custom, `AnthropicTransport`, or the network-free
+`OfflinePlanner`) → reply → `ToolCallParser` → `AiToolRegistry.validate`
+(types, ranges, cross-field rules, engine caps) → `AiToolExecutor` →
+`AiEditorHost` (`EditorViewState`) → `EditSpec` (trim/crop/preview/Adjust
+update) or `AppController.convert/animated/snapshot/extractAudio` → `JobQueue`.
+* The model never sees media or names: results are scrubbed, every network
+  payload is checked twice (service and transport) and logged in memory for
+  **What the AI sees**.
+* Limits: 6 rounds, 12 tool calls, 24 history messages per turn; a cancel
+  token force-closes the HTTP client.
+* Review: the pre-turn `EditSpec` is kept until Accept / Reject / the next message.
+* Fallback: missing key/URL or network failure finishes the turn on the
+  `OfflinePlanner`.
+* Secrets: `AiServices` reads `SecretStore` (`flutter_secure_storage`: Android
+  Keystore, Windows Credential Manager) per request; settings JSON holds only
+  mode, model ids, custom base URL and the local-only flag.
+* The Android `INTERNET` permission exists only for the assistant; media
+  processing stays offline. The user chooses the external provider.
+* New editor capability → a tool in `tools.dart`, an executor case, a planner
+  phrase and tests (rule 14 in `CLAUDE.md`). Spec: `specs/core/ai.md`.
+
 ### Progress semantics
 * Per job: `out_time / expectedDuration` or the engine's `fraction`, capped
   at 99.5 % until the job succeeds, then 100 %. Never decreases.
@@ -129,9 +159,10 @@ in the temp/cache dir.
 |---|---|---|
 | media_kit / media_kit_video / media_kit_libs_windows_video | MIT | Windows preview (libmpv) |
 | androidx.media3 (transformer, effect, exoplayer, common) | Apache-2.0 | Android transcoding + preview |
-| Astryx design tokens (values only, re-implemented in Dart) | MIT | UI design system (lib/ui/tokens.dart) |
+| Astryx design tokens (values only, re-implemented in Dart; ember accent) | MIT | UI design system (lib/ui/tokens.dart) |
 | androidx.core | Apache-2.0 | Notifications, FileProvider |
 | file_picker | MIT | Windows open/folder dialogs |
+| flutter_secure_storage (+ platform packages) | BSD-3-Clause | AI API keys in Android Keystore / Windows Credential Manager |
 | desktop_drop | MIT | Windows drag & drop |
 | window_manager | MIT | Windows min size, taskbar progress, close guard |
 | image (dev only) | MIT | Procedural icon generation |

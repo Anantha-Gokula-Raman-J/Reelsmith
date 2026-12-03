@@ -3,7 +3,9 @@
 Flutter app for **Windows** and **Android**: lossless-quality compression,
 single/batch conversion, a built-in video player (playlist, fullscreen,
 "Open with"), trimming with a live preview, GIF export, snapshots, frame
-export, audio extraction and merging. UI follows the Astryx Neutral design
+export, audio extraction and merging, and **AI chat editing** (an editor tab
+where plain-language requests become validated editor tools; bring-your-own-key
+providers or an on-device planner; text-only, privacy-guarded). UI follows the Astryx Neutral design
 system (`lib/ui/tokens.dart`). One Dart UI/core, two media
 engines behind `MediaEngine`:
 
@@ -30,8 +32,11 @@ powershell -ExecutionPolicy Bypass -File tool\harness.ps1 -Quick     # skip real
 powershell -ExecutionPolicy Bypass -File tool\harness.ps1 -Android   # + on-device Android e2e (emulator running)
 powershell -ExecutionPolicy Bypass -File tool\harness.ps1 -Build     # + release builds (windows; apk with -Android)
 powershell -ExecutionPolicy Bypass -File tool\android_e2e.ps1 -Test integration_test\app_flow_test.dart
+powershell -ExecutionPolicy Bypass -File tool\harness.ps1 -Coverage  # + coverage\html\index.html, coverage\summary.md
+powershell -ExecutionPolicy Bypass -File tool\coverage.ps1 [-Quick] [-Min 80] [-Open]   # coverage only (unit + widget + e2e merged)
 flutter test --exclude-tags e2e     # fast loop: core + desktop + phone widget tests
 flutter test --tags e2e             # real ffmpeg pipeline (Windows)
+flutter test integration_test\windows_flow_test.dart -d windows   # real Windows app + AI chat → FFmpeg export
 flutter run -d windows | flutter run -d <android-device>
 dart run tool/generate_icon.dart    # regenerate icons (Windows .ico, Android mipmaps, in-app PNG)
 dart run tool/check_licenses.dart   # rule 10 check (also a harness step)
@@ -69,11 +74,16 @@ dart run tool/check_licenses.dart   # rule 10 check (also a harness step)
     Android/engine code) and the relevant EDGE_CASES rows re-checked.
 12. **Design tokens only.** Colours, radii, spacing, shadows, durations and type
     come from `lib/ui/tokens.dart` / the theme (`AppTokens.of(context)`); no raw
-    `Color(0x…)` in features. Selection = blue ring, one primary action per
-    group (skill: `reelsmith-design-system`).
+    `Color(0x…)` in features. One ember accent; selection = accent ring; hierarchy
+    nav → title → ONE primary action → content → secondary → metadata
+    (skill: `reelsmith-design-system`).
 13. Playback goes through `PreviewPlayer` (editor and Player page alike). A
     contract change updates MediaKit, Android (Dart + `ReelsmithPlayer.kt`) and
     `FakePreviewPlayer`.
+14. **AI assistant:** the model only calls tools from `lib/core/ai/tools.dart`,
+    validated before running; every outbound payload passes `PrivacyGuard`
+    (text only, no paths/file names); keys only in `SecretStore`; new editor
+    capabilities get a tool + planner phrase + tests.
 
 ## Layout
 
@@ -87,10 +97,13 @@ lib/
                                toolchain (locate/probe/HW detect), thumbnails
     jobs/                      Job, JobQueue (concurrency/cancel/fallback), JobFactory (output planning)
     models/                    MediaInfo (ffprobe JSON / Android map), options, EditSpec
-    settings/                  AppSettings + JSON store
+    settings/                  AppSettings (incl. AI choices, no keys) + JSON store
+    ai/                        AI assistant core: providers, PrivacyGuard, transports (OpenAI-compatible, Anthropic),
+                               tools (+ validation), executor, OfflinePlanner, AssistantService, SecretStore, AiServices
     util/                      path (Windows + POSIX) + time helpers
   platform/android/            AndroidEngine + AndroidMediaExecutor (channels), AndroidPreviewPlayer (ExoPlayer texture)
   features/                    library, player, convert panel, editor, queue, settings — each with desktop + compact layouts
+  features/assistant/          AssistantPanel (AI tab chat, review bar), What the AI sees (editor implements AiEditorHost)
   ui/tokens.dart               Astryx Neutral tokens: palette, AppTokens (semantic colours, shadows), Radii, Space, Motion
   ui/widgets.dart              Design-system primitives (Surface, SectionCard, PageHeader, StatusChip, Kbd…), isCompact()
 android/app/src/main/kotlin/com/reelsmith/reelsmith/
@@ -99,9 +112,10 @@ android/app/src/main/kotlin/com/reelsmith/reelsmith/
   SilentAudio.kt               silent AAC track for video-only clips before a merge
   ReelsmithPlayer.kt           ExoPlayer → SurfaceProducer texture (size, ended, errors, loop, fast seek)
   ProcessingService.kt         foreground service + progress notification
-test/        core/  widgets/ (desktop + phone)  e2e/ (FFmpeg)  support/fakes.dart
+test/        core/ (+ core/ai/)  widgets/ (desktop + phone)  e2e/ (FFmpeg)  tool/  support/fakes.dart
 integration_test/              on-device Android: android_engine_test.dart, app_flow_test.dart
-tool/        harness.ps1  android_e2e.ps1  generate_icon.dart  check_licenses.dart (+ license_exceptions.txt)
+tool/        harness.ps1  android_e2e.ps1  coverage.ps1 + coverage_report.dart  generate_icon.dart
+             check_licenses.dart (+ license_exceptions.txt)  screenshots/screenshots_test.dart (docs/screenshots)
 ```
 
 <!-- spec-builder:start -->
@@ -133,3 +147,4 @@ and feedback go through `harness:evolve`.
 | 2026-11-21 | Host environment notes (no Python, prefer Edit/Write over heredoc/sed, absolute paths, no specs edits during a run) | skills/reelsmith-dev | evolve: repeated escaping failures in scripted edits this session |
 | 2026-11-21 | "Extra pump needed" = investigate a real UX/focus delay first | skills/reelsmith-verify | evolve: two failing player tests were real bugs, not test timing |
 | 2026-11-21 | Device flake guidance (pointer hit-test assertion → one re-run) and "run Android suites for player/rotation changes" | skills/reelsmith-verify | evolve: host fakes passed while the device showed a rotation bug; one framework flake on re-run |
+| 2026-12-03 | Docs catch-up: specs/core/ai.md, harness docs (AI, redesign, coverage), README AI section, rule 14 (AI assistant), layout + coverage commands, flutter_secure_storage notices | CLAUDE.md, specs/, docs/harness/, README.md, THIRD_PARTY_NOTICES.md | AI chat editing, ember redesign, bug audit and coverage tooling landed without doc updates |

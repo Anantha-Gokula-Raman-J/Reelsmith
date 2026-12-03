@@ -263,6 +263,9 @@ void main() {
 
     testWidgets('crop toggle enables the overlay and folds into export', (tester) async {
       final s = await openEditor(tester);
+      // The assistant tab opens first; crop lives under Adjust.
+      await tester.tap(find.text('Adjust'));
+      await tester.pumpAndSettle(const Duration(milliseconds: 100));
       await tester.tap(find.byKey(const ValueKey('cropSwitch')));
       await tester.pump();
       await tester.tap(find.text('1:1'));

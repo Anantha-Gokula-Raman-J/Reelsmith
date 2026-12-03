@@ -288,7 +288,12 @@ class PlayerPageState extends State<PlayerPage> {
         message: 'Add videos to your media list and they show up here as a playlist. "Open with Reelsmith" from other apps plays a file directly.',
         action: widget.onAddFiles == null
             ? null
-            : FilledButton.icon(onPressed: widget.onAddFiles, icon: const Icon(Icons.add_rounded), label: const Text('Add videos')),
+            : FilledButton.icon(
+                key: const ValueKey('playerAddVideos'),
+                onPressed: widget.onAddFiles,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Add videos'),
+              ),
       );
     }
     final compact = isCompact(context);
@@ -305,7 +310,7 @@ class PlayerPageState extends State<PlayerPage> {
   Widget _desktop(BuildContext context, AppController c, LibraryItem item) {
     final wide = MediaQuery.sizeOf(context).width >= 1180;
     return Padding(
-      padding: const EdgeInsets.all(Space.s6),
+      padding: const EdgeInsets.fromLTRB(Space.s8, Space.s6, Space.s6, Space.s6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -325,14 +330,20 @@ class PlayerPageState extends State<PlayerPage> {
                       ),
                   ],
                 ),
+                const SizedBox(height: Space.s5),
+                // Cinematic stage: the dominant element, soft floating shadow.
+                Expanded(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(borderRadius: Radii.panelAll, boxShadow: AppTokens.of(context).shadow(Elevation.med)),
+                    child: _stageSlot(context),
+                  ),
+                ),
                 const SizedBox(height: Space.s4),
-                Expanded(child: _stageSlot(context)),
-                const SizedBox(height: Space.s3),
                 _ShortcutHints(),
               ],
             ),
           ),
-          if (wide) ...[const SizedBox(width: Space.s5), SizedBox(width: 320, child: _Playlist(state: this))],
+          if (wide) ...[const SizedBox(width: Space.s6), SizedBox(width: 320, child: _Playlist(state: this))],
         ],
       ),
     );
@@ -344,7 +355,7 @@ class PlayerPageState extends State<PlayerPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(Space.s4, Space.s3, Space.s2, Space.s3),
+          padding: const EdgeInsets.fromLTRB(Space.s5, Space.s4, Space.s2, Space.s3),
           child: PageHeader(
             title: 'Player',
             subtitle: item.name,
@@ -353,11 +364,14 @@ class PlayerPageState extends State<PlayerPage> {
             ],
           ),
         ),
-        ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.5),
-          child: AspectRatio(
-            aspectRatio: aspect.toDouble(),
-            child: _stageSlot(context, radius: BorderRadius.zero),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Space.s3),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.5),
+            child: AspectRatio(
+              aspectRatio: aspect.toDouble(),
+              child: _stageSlot(context, radius: Radii.containerAll),
+            ),
           ),
         ),
         Expanded(child: _Playlist(state: this, compact: true)),
@@ -366,7 +380,7 @@ class PlayerPageState extends State<PlayerPage> {
   }
 
   /// The video stage in the page, or a placeholder while fullscreen owns it.
-  Widget _stageSlot(BuildContext context, {BorderRadius radius = Radii.containerAll}) {
+  Widget _stageSlot(BuildContext context, {BorderRadius radius = Radii.panelAll}) {
     if (_fullscreen) {
       return ClipRRect(
         borderRadius: radius,
@@ -484,13 +498,13 @@ class _Stage extends StatelessWidget {
                 opacity: show ? 1 : 0,
                 duration: dur,
                 curve: Motion.ease,
-                child: const DecoratedBox(
+                child: DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
-                      stops: [0.55, 1],
-                      colors: [Colors.transparent, Color(0xB3000000)],
+                      stops: const [0.5, 1],
+                      colors: [Colors.transparent, Colors.black.withValues(alpha: .6)],
                     ),
                   ),
                 ),
@@ -546,13 +560,15 @@ class _Controls extends StatelessWidget {
       icon: Icon(icon, color: onTap == null ? Colors.white38 : (active ? fg : Colors.white.withValues(alpha: .92))),
     );
 
+    // The stage is always dark: use the dark-theme accent for the progress.
+    final accent = AppTokens.darkTokens.accent;
     final seekBar = SliderTheme(
       data: SliderTheme.of(context).copyWith(
-        trackHeight: 3,
-        activeTrackColor: fg,
+        trackHeight: 4,
+        activeTrackColor: accent,
         inactiveTrackColor: Colors.white24,
         thumbColor: fg,
-        overlayColor: Colors.white24,
+        overlayColor: accent.withValues(alpha: .25),
         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
         showValueIndicator: ShowValueIndicator.never,
@@ -598,79 +614,100 @@ class _Controls extends StatelessWidget {
       ),
     );
 
-    return Material(
-      type: MaterialType.transparency,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(Space.s2, 0, Space.s2, compact ? Space.s1 : Space.s2),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Narrow stages: time gets its own line so it never shrinks.
-            if (compact)
-              Padding(
-                padding: const EdgeInsets.only(left: Space.s3),
-                child: Align(alignment: Alignment.centerLeft, child: time),
-              ),
-            seekBar,
-            Row(
-              children: [
-                if (hasList) btn('Previous (P)', Icons.skip_previous_rounded, () => c.playerStep(-1), key: const ValueKey('playerPrev')),
-                if (!compact) btn('Back 10 s (J)', Icons.replay_10_rounded, () => s.seekBy(const Duration(seconds: -10))),
-                btn(
-                  s._playing ? 'Pause (Space)' : 'Play (Space)',
-                  s._playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                  s.togglePlay,
-                  key: const ValueKey('playerPlay'),
+    // Floating control panel: dark glass, inset from the stage edges.
+    return Padding(
+      padding: EdgeInsets.all(compact ? Space.s2 : Space.s3),
+      child: Material(
+        color: Colors.black.withValues(alpha: .55),
+        shape: RoundedRectangleBorder(
+          borderRadius: Radii.containerAll,
+          side: BorderSide(color: Colors.white.withValues(alpha: .10)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(Space.s2, compact ? Space.s1 : Space.s2, Space.s2, compact ? Space.s1 : Space.s2),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              // Narrow stages: time gets its own line so it never shrinks.
+              if (compact)
+                Padding(
+                  padding: const EdgeInsets.only(left: Space.s3),
+                  child: Align(alignment: Alignment.centerLeft, child: time),
                 ),
-                if (!compact) btn('Forward 10 s (L)', Icons.forward_10_rounded, () => s.seekBy(const Duration(seconds: 10))),
-                if (hasList) btn('Next (N)', Icons.skip_next_rounded, () => c.playerStep(1), key: const ValueKey('playerNext')),
-                if (!compact) ...[
-                  const SizedBox(width: Space.s2),
-                  Flexible(
-                    child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: time),
-                  ),
-                ],
-                const Spacer(),
-                btn(
-                  s._volume == 0 ? 'Unmute (M)' : 'Mute (M)',
-                  s._volume == 0 ? Icons.volume_off_rounded : (s._volume < 50 ? Icons.volume_down_rounded : Icons.volume_up_rounded),
-                  s.toggleMute,
-                  key: const ValueKey('playerMute'),
-                ),
-                if (!compact)
-                  SizedBox(
-                    width: 96,
-                    child: SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 3,
-                        activeTrackColor: fg,
-                        inactiveTrackColor: Colors.white24,
-                        thumbColor: fg,
-                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
-                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+              seekBar,
+              Row(
+                children: [
+                  if (hasList) btn('Previous (P)', Icons.skip_previous_rounded, () => c.playerStep(-1), key: const ValueKey('playerPrev')),
+                  if (!compact) btn('Back 10 s (J)', Icons.replay_10_rounded, () => s.seekBy(const Duration(seconds: -10))),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: Space.s1),
+                    child: IconButton.filled(
+                      key: const ValueKey('playerPlay'),
+                      tooltip: s._playing ? 'Pause (Space)' : 'Play (Space)',
+                      style: IconButton.styleFrom(
+                        backgroundColor: fg,
+                        foregroundColor: Colors.black,
+                        shape: const CircleBorder(),
+                        minimumSize: const Size(40, 40),
                       ),
-                      child: Slider(key: const ValueKey('playerVolume'), value: s._volume / 100, onChanged: (v) => s.setVolume(v * 100)),
+                      onPressed: () {
+                        s.togglePlay();
+                        s._poke();
+                      },
+                      icon: Icon(s._playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
                     ),
                   ),
-                speedMenu,
-                btn(
-                  s._loop ? 'Loop on' : 'Loop off',
-                  s._loop ? Icons.repeat_one_rounded : Icons.repeat_rounded,
-                  s.toggleLoop,
-                  key: const ValueKey('playerLoop'),
-                  active: s._loop,
-                ),
-                if (!compact)
-                  btn(s._fit == BoxFit.cover ? 'Fit' : 'Fill', s._fit == BoxFit.cover ? Icons.fit_screen_rounded : Icons.crop_free_rounded, s.toggleFit),
-                btn(
-                  s._fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)',
-                  s._fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
-                  () => s.setFullscreen(!s._fullscreen),
-                  key: const ValueKey('playerFullscreen'),
-                ),
-              ],
-            ),
-          ],
+                  if (!compact) btn('Forward 10 s (L)', Icons.forward_10_rounded, () => s.seekBy(const Duration(seconds: 10))),
+                  if (hasList) btn('Next (N)', Icons.skip_next_rounded, () => c.playerStep(1), key: const ValueKey('playerNext')),
+                  if (!compact) ...[
+                    const SizedBox(width: Space.s2),
+                    Flexible(
+                      child: FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: time),
+                    ),
+                  ],
+                  const Spacer(),
+                  btn(
+                    s._volume == 0 ? 'Unmute (M)' : 'Mute (M)',
+                    s._volume == 0 ? Icons.volume_off_rounded : (s._volume < 50 ? Icons.volume_down_rounded : Icons.volume_up_rounded),
+                    s.toggleMute,
+                    key: const ValueKey('playerMute'),
+                  ),
+                  if (!compact)
+                    SizedBox(
+                      width: 96,
+                      child: SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 3,
+                          activeTrackColor: fg,
+                          inactiveTrackColor: Colors.white24,
+                          thumbColor: fg,
+                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+                        ),
+                        child: Slider(key: const ValueKey('playerVolume'), value: s._volume / 100, onChanged: (v) => s.setVolume(v * 100)),
+                      ),
+                    ),
+                  speedMenu,
+                  btn(
+                    s._loop ? 'Loop on' : 'Loop off',
+                    s._loop ? Icons.repeat_one_rounded : Icons.repeat_rounded,
+                    s.toggleLoop,
+                    key: const ValueKey('playerLoop'),
+                    active: s._loop,
+                  ),
+                  if (!compact)
+                    btn(s._fit == BoxFit.cover ? 'Fit' : 'Fill', s._fit == BoxFit.cover ? Icons.fit_screen_rounded : Icons.crop_free_rounded, s.toggleFit),
+                  btn(
+                    s._fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)',
+                    s._fullscreen ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+                    () => s.setFullscreen(!s._fullscreen),
+                    key: const ValueKey('playerFullscreen'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -694,7 +731,9 @@ class _Playlist extends StatelessWidget {
       padding: EdgeInsets.fromLTRB(compact ? Space.s4 : Space.s4, Space.s4, Space.s2, Space.s2),
       child: Row(
         children: [
-          Text('Up next', style: t.textTheme.titleSmall),
+          Flexible(
+            child: Text('Up next', style: t.textTheme.titleMedium, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
           const SizedBox(width: Space.s2),
           StatusChip(label: '${list.length}'),
           const Spacer(),
@@ -720,7 +759,7 @@ class _Playlist extends StatelessWidget {
         return Padding(
           padding: const EdgeInsets.only(bottom: 2),
           child: Material(
-            color: selected ? k.overlayPressed : Colors.transparent,
+            color: selected ? k.accentTint.withValues(alpha: k.dark ? .7 : .6) : Colors.transparent,
             borderRadius: Radii.elementAll,
             child: InkWell(
               key: ValueKey('playlist-$i'),
@@ -746,9 +785,12 @@ class _Playlist extends StatelessWidget {
                           Row(
                             children: [
                               if (selected) ...[
-                                Icon(state._playing ? Icons.graphic_eq_rounded : Icons.pause_rounded, size: 14, color: k.textInfo),
+                                Icon(state._playing ? Icons.graphic_eq_rounded : Icons.pause_rounded, size: 14, color: k.textAccent),
                                 const SizedBox(width: Space.s1),
-                                Text(state._playing ? 'Playing' : 'Paused', style: t.textTheme.bodySmall?.copyWith(color: k.textInfo)),
+                                Text(
+                                  state._playing ? 'Playing' : 'Paused',
+                                  style: t.textTheme.bodySmall?.copyWith(color: k.textAccent, fontWeight: FontWeight.w600),
+                                ),
                               ] else
                                 Expanded(
                                   child: Text(
@@ -782,6 +824,8 @@ class _Playlist extends StatelessWidget {
     }
     return Surface(
       clip: true,
+      color: AppTokens.of(context).muted,
+      radius: Radii.panelAll,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

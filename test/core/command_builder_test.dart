@@ -274,7 +274,7 @@ void main() {
   });
 
   group('edits -> filters', () {
-    test('filter order: deinterlace, crop, rotate, flip, scale, fps, speed', () {
+    test('filter order: deinterlace, crop, flip, rotate, scale, fps, speed (matches preview + Android)', () {
       final f = CommandBuilder.videoFilters(
         const EditSpec(
           deinterlace: true,
@@ -286,7 +286,15 @@ void main() {
           speed: 2,
         ),
       );
-      expect(f, ['yadif=deint=interlaced', 'crop=640:360:10:20', 'transpose=clock', 'hflip', 'scale=-2:720:flags=lanczos', 'fps=30', 'setpts=PTS/2']);
+      // Flip first, then rotate: the editor preview is RotatedBox(Transform.flip(video))
+      // and Android applies postScale before postRotate. (hflip,transpose=clock is
+      // NOT the same image as transpose=clock,hflip.)
+      expect(f, ['yadif=deint=interlaced', 'crop=640:360:10:20', 'hflip', 'transpose=clock', 'scale=-2:720:flags=lanczos', 'fps=30', 'setpts=PTS/2']);
+    });
+
+    test('rotate 90/270 with both flips keeps flips before the transpose', () {
+      expect(CommandBuilder.videoFilters(const EditSpec(rotation: 270, flipV: true)), ['vflip', 'transpose=cclock']);
+      expect(CommandBuilder.videoFilters(const EditSpec(rotation: 90, flipH: true, flipV: true)), ['hflip', 'vflip', 'transpose=clock']);
     });
 
     test('rotation 180 and 270', () {
@@ -449,6 +457,117 @@ void main() {
       final graph = argAfter(c.args, '-filter_complex')!;
       expect(graph, contains('concat=n=2:v=1:a=1'));
       expect(graph, contains('[2:a:0]'), reason: 'silent source maps to generated input #2');
+    });
+  });
+
+  group('audit 02 regressions', () {
+    // A 5.1(side) AC3 movie rip in MKV (the layout libopus rejects).
+    final ac3Mkv = MediaInfo.parse(r'C:\in\rip.mkv', '''
+{"streams":[
+ {"index":0,"codec_name":"h264","codec_type":"video","width":1920,"height":1080,"pix_fmt":"yuv420p","avg_frame_rate":"24/1","disposition":{}},
+ {"index":1,"codec_name":"ac3","codec_type":"audio","channels":6,"channel_layout":"5.1(side)","sample_rate":"48000","disposition":{}}
+],"format":{"format_name":"matroska,webm","duration":"60","size":"1000000"}}''');
+
+    test('#2 Opus is never written into MOV (AAC) or AVI (MP3), with a warning', () {
+      for (final (container, codec) in [(OutputContainer.mov, 'aac'), (OutputContainer.avi, 'libmp3lame')]) {
+        final c = b.convert(
+          media: mp4,
+          options: ConvertOptions(container: container, codec: VideoCodec.h264, audio: AudioMode.opus),
+          output: 'o.${container.extension}',
+        );
+        expect(argAfter(c.args, '-c:a'), codec, reason: container.label);
+        expect(c.args, isNot(contains('libopus')));
+        expect(c.warnings.join(), contains('cannot hold Opus'));
+      }
+      // MKV / MP4 / WebM still honour Opus.
+      for (final container in [OutputContainer.mkv, OutputContainer.mp4, OutputContainer.webm]) {
+        final c = b.convert(
+          media: mp4,
+          options: ConvertOptions(container: container, audio: AudioMode.opus),
+          output: 'o.${container.extension}',
+        );
+        expect(argAfter(c.args, '-c:a'), 'libopus', reason: container.label);
+      }
+    });
+
+    test('#3 every Opus encode ends its audio chain with a libopus-legal aformat', () {
+      final webm = b.convert(
+        media: ac3Mkv,
+        options: const ConvertOptions(container: OutputContainer.webm),
+        output: 'o.webm',
+      );
+      expect(argAfter(webm.args, '-c:a'), 'libopus');
+      expect(argAfter(webm.args, '-af'), CommandBuilder.opusChannelLayouts);
+      expect(CommandBuilder.opusChannelLayouts, isNot(contains('5.1(side)')));
+      // Speed edits keep atempo first, aformat last.
+      final fast = b.convert(
+        media: ac3Mkv,
+        options: const ConvertOptions(container: OutputContainer.mkv, audio: AudioMode.opus),
+        output: 'o.mkv',
+        edit: const EditSpec(speed: 2),
+      );
+      expect(argAfter(fast.args, '-af'), 'atempo=2,${CommandBuilder.opusChannelLayouts}');
+      final opus = b.extractAudio(media: ac3Mkv, format: AudioExportFormat.opus, output: 'a.opus');
+      expect(argAfter(opus.args, '-af'), CommandBuilder.opusChannelLayouts);
+      // Not added for other encoders.
+      final aac = b.convert(
+        media: ac3Mkv,
+        options: const ConvertOptions(audio: AudioMode.aac),
+        output: 'o.mp4',
+      );
+      expect(aac.args, isNot(contains('-af')));
+      expect(b.extractAudio(media: ac3Mkv, format: AudioExportFormat.mp3, output: 'a.mp3').args, isNot(contains('-af')));
+    });
+
+    test('#4 MediaInfo keeps subtitle codecs; mov_text becomes SRT in MKV, others copy', () {
+      final phone = MediaInfo.parse(r'C:\in\itunes.mp4', '''
+{"streams":[
+ {"index":0,"codec_name":"h264","codec_type":"video","width":1280,"height":720,"avg_frame_rate":"25/1","disposition":{}},
+ {"index":1,"codec_name":"aac","codec_type":"audio","channels":2,"disposition":{}},
+ {"index":2,"codec_name":"subrip","codec_type":"subtitle","disposition":{}},
+ {"index":3,"codec_name":"mov_text","codec_type":"subtitle","disposition":{}}
+],"format":{"format_name":"mov,mp4","duration":"10","size":"1000"}}''');
+      expect(phone.subtitleCount, 2);
+      expect(phone.subtitleCodecs, ['subrip', 'mov_text']);
+      final c = b.convert(
+        media: phone,
+        options: const ConvertOptions(container: OutputContainer.mkv, quality: QualityMode.lossless),
+        output: 'o.mkv',
+      );
+      expect(c.args, containsAllInOrder(['-map', '0:s?', '-c:s:0', 'copy', '-c:s:1', 'srt']));
+      expect(c.args, isNot(contains('-c:s')), reason: 'no conflicting global -c:s');
+      // Backward compatible: a MediaInfo built without codecs still copies.
+      const legacy = MediaInfo(path: 'x.mkv', duration: Duration(seconds: 5), sizeBytes: 1, formatName: 'matroska', subtitleCount: 1);
+      expect(legacy.subtitleCodecs, isEmpty);
+    });
+
+    test('#10 fast merge refuses audio mismatches (missing track, codec, channels, rate)', () {
+      final a = Fixtures.media(r'C:\a.mp4');
+      final videoOnly = MediaInfo.parse(r'C:\v.mp4', Fixtures.mp4H264().replaceAll(RegExp(r',\s*\{"index":1,[^}]*\{[^}]*\}\}'), ''));
+      expect(videoOnly.hasAudio, isFalse);
+      final opus = MediaInfo.parse(r'C:\o.mp4', Fixtures.mp4H264().replaceFirst('"codec_name":"aac"', '"codec_name":"opus"'));
+      final mono = MediaInfo.parse(r'C:\m.mp4', Fixtures.mp4H264().replaceFirst('"channels":2', '"channels":1'));
+      final rate = MediaInfo.parse(r'C:\r.mp4', Fixtures.mp4H264().replaceFirst('"48000"', '"44100"'));
+      for (final other in [videoOnly, opus, mono, rate]) {
+        expect(
+          () => b.mergeCopy(inputs: [a, other], listFile: 'l', output: 'o'),
+          throwsA(isA<CommandException>().having((e) => e.message, 'message', contains('Re-encode'))),
+          reason: other.path,
+        );
+        expect(() => b.mergeCopy(inputs: [other, a], listFile: 'l', output: 'o'), throwsA(isA<CommandException>()));
+      }
+      // Two silent clips are fine.
+      expect(b.mergeCopy(inputs: [videoOnly, videoOnly], listFile: 'l', output: 'o').isRunnable, isTrue);
+    });
+
+    test('#13 custom quality survives a settings round trip up to 63 (AV1/VP9)', () {
+      const o = ConvertOptions(container: OutputContainer.mkv, codec: VideoCodec.av1, quality: QualityMode.custom, customQuality: 55);
+      final back = ConvertOptions.fromJson(o.toJson());
+      expect(back.customQuality, 55);
+      expect(CommandBuilder.qualityValue(VideoCodec.av1, EncoderBackend.cpu, QualityMode.custom, custom: back.customQuality), 55);
+      // H.264 still clamps to 51 in the builder; hostile values clamp to 63.
+      expect(CommandBuilder.qualityValue(VideoCodec.h264, EncoderBackend.cpu, QualityMode.custom, custom: 55), 51);
+      expect(ConvertOptions.fromJson({'customQuality': 99}).customQuality, 63);
     });
   });
 }

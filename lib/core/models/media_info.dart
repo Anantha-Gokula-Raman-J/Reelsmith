@@ -16,6 +16,7 @@ class MediaInfo {
     this.video,
     this.audioStreams = const [],
     this.subtitleCount = 0,
+    this.subtitleCodecs = const [],
     this.displayName,
   });
 
@@ -31,6 +32,12 @@ class MediaInfo {
   final VideoStreamInfo? video;
   final List<AudioStreamInfo> audioStreams;
   final int subtitleCount;
+
+  /// Codec name per subtitle stream in source order (`subrip`, `mov_text`,
+  /// `ass`, `hdmv_pgs_subtitle`…). May be empty or shorter than
+  /// [subtitleCount] when the prober did not report codecs (older callers,
+  /// Android); missing entries mean "unknown".
+  final List<String> subtitleCodecs;
 
   bool get hasVideo => video != null;
   bool get hasAudio => audioStreams.isNotEmpty;
@@ -116,7 +123,7 @@ class MediaInfo {
 
     VideoStreamInfo? video;
     final audio = <AudioStreamInfo>[];
-    var subs = 0;
+    final subs = <String>[];
     Duration? streamDuration;
     for (final s in streams) {
       final type = s['codec_type'];
@@ -130,7 +137,7 @@ class MediaInfo {
         audio.add(AudioStreamInfo.fromJson(s));
         streamDuration ??= _parseSeconds(s['duration']);
       } else if (type == 'subtitle') {
-        subs++;
+        subs.add((s['codec_name'] ?? 'unknown').toString());
       }
     }
 
@@ -143,7 +150,8 @@ class MediaInfo {
       bitRate: _parseInt(format['bit_rate']),
       video: video,
       audioStreams: audio,
-      subtitleCount: subs,
+      subtitleCount: subs.length,
+      subtitleCodecs: subs,
     );
   }
 }

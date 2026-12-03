@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../ai/providers.dart';
 import '../models/options.dart';
 
 /// Persisted preferences (`%LOCALAPPDATA%\Reelsmith\settings.json`).
@@ -20,6 +21,10 @@ class AppSettings {
     this.recursiveScan = false,
     this.openFolderWhenDone = false,
     this.backendAutoSelected = false,
+    this.aiMode = AiMode.offline,
+    this.aiModels = const {},
+    this.aiCustomBaseUrl = '',
+    this.aiLocalOnly = false,
   });
 
   final ConvertOptions convert;
@@ -37,6 +42,24 @@ class AppSettings {
   /// override a user's later explicit choice of CPU.
   final bool backendAutoSelected;
 
+  /// Assistant backend chosen in Settings (keys live in the SecretStore, never here).
+  final AiMode aiMode;
+
+  /// Model id per provider; missing → the provider's default.
+  final Map<AiMode, String> aiModels;
+
+  /// Base URL of the "Other provider" (OpenAI-compatible) service.
+  final String aiCustomBaseUrl;
+
+  /// "Never use online AI": forces the on-device assistant.
+  final bool aiLocalOnly;
+
+  /// Mode actually used: on-device when [aiLocalOnly].
+  AiMode get aiEffectiveMode => aiLocalOnly ? AiMode.offline : aiMode;
+
+  /// Model id for [mode] (stored choice, else the provider default).
+  String aiModelFor(AiMode mode) => aiModels[mode] ?? AiProviders.forMode(mode).defaultModel;
+
   AppSettings copyWith({
     ConvertOptions? convert,
     OutputSettings? output,
@@ -49,6 +72,10 @@ class AppSettings {
     bool? recursiveScan,
     bool? openFolderWhenDone,
     bool? backendAutoSelected,
+    AiMode? aiMode,
+    Map<AiMode, String>? aiModels,
+    String? aiCustomBaseUrl,
+    bool? aiLocalOnly,
   }) => AppSettings(
     convert: convert ?? this.convert,
     output: output ?? this.output,
@@ -61,7 +88,18 @@ class AppSettings {
     recursiveScan: recursiveScan ?? this.recursiveScan,
     openFolderWhenDone: openFolderWhenDone ?? this.openFolderWhenDone,
     backendAutoSelected: backendAutoSelected ?? this.backendAutoSelected,
+    aiMode: aiMode ?? this.aiMode,
+    aiModels: aiModels == null ? this.aiModels : Map.unmodifiable(aiModels),
+    aiCustomBaseUrl: (aiCustomBaseUrl ?? this.aiCustomBaseUrl).trim(),
+    aiLocalOnly: aiLocalOnly ?? this.aiLocalOnly,
   );
+
+  /// Copy with [model] stored for [mode] (ignored when the provider doesn't allow it).
+  AppSettings withAiModel(AiMode mode, String model) {
+    final m = model.trim();
+    if (!AiProviders.allows(AiProviders.forMode(mode), m)) return this;
+    return copyWith(aiModels: {...aiModels, mode: m});
+  }
 
   Map<String, Object?> toJson() => {
     'version': 1,
@@ -76,13 +114,33 @@ class AppSettings {
     'recursiveScan': recursiveScan,
     'openFolderWhenDone': openFolderWhenDone,
     'backendAutoSelected': backendAutoSelected,
+    'ai': {
+      'mode': aiMode.name,
+      'models': {for (final e in aiModels.entries) e.key.name: e.value},
+      'customBaseUrl': aiCustomBaseUrl,
+      'localOnly': aiLocalOnly,
+    },
   };
+
+  static Map<AiMode, String> _aiModelsFromJson(Object? j) {
+    if (j is! Map) return const {};
+    final out = <AiMode, String>{};
+    for (final e in j.entries) {
+      final mode = AiMode.values.where((m) => m.name == e.key).firstOrNull;
+      final model = e.value is String ? (e.value as String).trim() : null;
+      if (mode == null || mode == AiMode.offline || model == null) continue;
+      if (AiProviders.allows(AiProviders.forMode(mode), model)) out[mode] = model;
+    }
+    return Map.unmodifiable(out);
+  }
 
   static T _byName<T extends Enum>(List<T> values, Object? name, T fallback) => values.firstWhere((v) => v.name == name, orElse: () => fallback);
 
   factory AppSettings.fromJson(Map<String, Object?> j) {
     const d = AppSettings();
     final g = (j['gif'] as Map?)?.cast<String, Object?>() ?? const {};
+    final ai = j['ai'] is Map ? (j['ai'] as Map).cast<String, Object?>() : const <String, Object?>{};
+    final baseUrl = ai['customBaseUrl'] is String ? (ai['customBaseUrl'] as String).trim() : '';
     return AppSettings(
       convert: j['convert'] is Map ? ConvertOptions.fromJson((j['convert'] as Map).cast()) : d.convert,
       output: j['output'] is Map ? OutputSettings.fromJson((j['output'] as Map).cast()) : d.output,
@@ -102,6 +160,10 @@ class AppSettings {
       recursiveScan: j['recursiveScan'] as bool? ?? d.recursiveScan,
       openFolderWhenDone: j['openFolderWhenDone'] as bool? ?? d.openFolderWhenDone,
       backendAutoSelected: j['backendAutoSelected'] as bool? ?? d.backendAutoSelected,
+      aiMode: _byName(AiMode.values, ai['mode'], d.aiMode),
+      aiModels: _aiModelsFromJson(ai['models']),
+      aiCustomBaseUrl: baseUrl.length > 500 ? '' : baseUrl,
+      aiLocalOnly: ai['localOnly'] is bool ? ai['localOnly'] as bool : d.aiLocalOnly,
     );
   }
 }

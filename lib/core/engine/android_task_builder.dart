@@ -179,6 +179,22 @@ class AndroidTaskBuilder implements MediaCommandFactory {
     return BuiltCommand(args: const [], task: task, expectedDuration: expected, warnings: warnings);
   }
 
+  /// Upper bound for the raw ARGB frames the native GIF encoder decodes
+  /// (spilled to the cache folder between its two passes).
+  static const gifBudgetBytes = 1024 * 1024 * 1024;
+
+  /// Raw ARGB bytes of every GIF frame: output size (crop/rotate, width
+  /// capped at the source) × 4 × frame count (output seconds × fps).
+  static int gifWorkingBytes(MediaInfo media, GifOptions gif, EditSpec edit) {
+    var (w, h) = outputSize(media, edit.copyWith(clearScale: true));
+    if (gif.width > 0 && gif.width < w && w > 0) {
+      h = (h * gif.width / w).round();
+      w = gif.width;
+    }
+    final frames = (edit.outputDuration(media.duration).inMilliseconds / 1000 * gif.fps.clamp(1, 50)).round().clamp(1, 1 << 30);
+    return w * h * 4 * frames;
+  }
+
   @override
   BuiltCommand animated({required MediaInfo media, required GifOptions gif, required String output, EditSpec edit = EditSpec.empty}) {
     if (!media.hasVideo) throw const CommandException('The file has no video stream.');
@@ -186,6 +202,12 @@ class AndroidTaskBuilder implements MediaCommandFactory {
     _validate(media, edit);
     final expected = edit.outputDuration(media.duration);
     final warnings = <String>[if (expected > const Duration(seconds: 30)) 'Long GIFs take a while on a phone and make very large files; consider trimming.'];
+    final rawMb = gifWorkingBytes(media, gif, edit) / (1024 * 1024);
+    if (rawMb > gifBudgetBytes / (1024 * 1024)) {
+      throw CommandException(
+        'This GIF is too large for the phone (about ${rawMb.round()} MB of frames). Trim the clip or choose a smaller width or frame rate.',
+      );
+    }
     final start = edit.trim?.start ?? Duration.zero;
     final end = edit.trim?.end ?? media.duration;
     return BuiltCommand(
@@ -304,6 +326,9 @@ class AndroidTaskBuilder implements MediaCommandFactory {
       if ((a == null) != (b == null) || (a != null && (a.codec != b!.codec || a.width != b.width || a.height != b.height))) {
         throw const CommandException('Fast merge needs identical codec and resolution in every file. Use "Re-encode" merge instead.');
       }
+      // Transmuxing a sequence needs one audio format throughout; a silent
+      // pad track (mono 44.1 kHz AAC) never matches real audio.
+      if (!CommandBuilder.sameAudioLayout(first, m)) throw const CommandException(CommandBuilder.fastMergeAudioMessage);
     }
     final total = inputs.fold(Duration.zero, (s, m) => s + m.duration);
     return BuiltCommand(args: const [], expectedDuration: total, task: _sequenceTask(inputs, output, total, null, null));

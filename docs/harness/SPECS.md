@@ -16,12 +16,16 @@ find every spec that maps to it and re-run the listed tests.
 | `lib/core/jobs/job_factory.dart` | S13 S1 |
 | `lib/core/models/edit_spec.dart` | S3 S14 |
 | `lib/core/models/media_info.dart` | S15 |
-| `lib/core/settings/app_settings.dart` | S16 |
+| `lib/core/settings/app_settings.dart` | S16 S36 |
 | `lib/app/app_controller.dart` | S17 S12 |
 | `lib/features/library/*` | S17 S18 |
-| `lib/features/editor/*` | S14 S19 S20 |
+| `lib/features/editor/*` | S14 S19 S20 S31 |
 | `lib/features/queue/*` | S12 S21 |
 | `lib/features/convert/*` | S2 S18 |
+| `lib/core/ai/*` | S31 S32 S33 S34 S35 |
+| `lib/features/assistant/*` | S31 S34 S35 |
+| `lib/features/settings/ai_settings_section.dart` | S36 S32 |
+| `lib/ui/tokens.dart`, `lib/app/theme.dart`, `lib/ui/widgets.dart`, `lib/app/app.dart` | S30 S37 |
 
 ---
 
@@ -121,7 +125,7 @@ interlace detected from `field_order`.
 **Tests:** `media_and_progress_test.dart › MediaInfo.parse`, e2e `corrupt input…`
 
 ### S16 · Settings
-Atomic save; corrupt/hostile JSON → defaults; enums by name; numbers clamped.
+Atomic save; corrupt/hostile JSON → defaults; enums by name; numbers clamped. AI choices live under `ai` (see S36); API keys are never in this file.
 **Tests:** `jobs_test.dart › Settings persistence`, widget `quality preset selection… persists`
 
 ### S17 · Library
@@ -235,12 +239,104 @@ existing file on the command line plays; several files/folders are added.
 **Tests:** `android_engine_test.dart` "Open with (VIEW) goes to onView…",
 `player_test.dart` "playPath adds and opens…"
 
-### S30 · Design system (Astryx Neutral)
+### S30 · Design system (Astryx Neutral, ember accent)
 All colours, radii, spacing, shadows, motion and type come from
-`lib/ui/tokens.dart` via `buildTheme`/`AppTokens.of`. Monochrome accent for the
-single primary action per group; status colours only for status; selection =
-blue focus ring; radii by role (6/10/12/28/pill); type base 14 px desktop,
-16 px at phone widths; motion 125/300/700 ms, reduced-motion aware. Light and
-dark both supported. Rules: `.claude/skills/reelsmith-design-system`.
-**Tests:** all widget suites render with the theme at both sizes (overflow =
-failure); reference shots in `docs/screenshots/`.
+`lib/ui/tokens.dart` via `buildTheme`/`AppTokens.of`. One warm **ember**
+accent (light `#C63F1A`, dark `#FF7D55`; WCAG AA on every surface, asserted
+for both themes); status colours only for status; selection and focus = accent
+ring; layered tones canvas → surface → card → raised/muted; radii by role
+(6/10/14/20/28/pill); type base 14 px desktop, 16 px at phone widths with
+tabular figures; motion 125/300/700 ms, reduced-motion aware. Light and dark
+both supported. Rules: `.claude/skills/reelsmith-design-system`.
+**Tests:** `test/widgets/redesign_test.dart` (contrast, hierarchy), all widget
+suites render with the theme at both sizes (overflow = failure); reference
+shots in `docs/screenshots/` (`tool/screenshots/screenshots_test.dart`).
+
+### S31 · AI chat editing
+The editor's first tab (**AI**) hosts a chat. A message becomes text-only
+rounds to the chosen service; the model answers with text or **tool calls**
+(`lib/core/ai/tools.dart`: trim, clear_trim, set_speed, rotate, flip,
+crop_aspect, set_resolution, set_frame_rate, set_volume, mute, deinterlace,
+reset_edits, seek, export_video, export_gif, snapshot, extract_audio). Each
+call is parsed, validated (types, ranges, cross-field rules, engine caps) and
+run through `AiEditorHost`; edits move the trim handles, crop overlay,
+preview and Adjust controls, exports add queue jobs with the current edit.
+Per turn: ≤ 6 rounds, ≤ 12 tool calls, history ≤ 24 messages. Stop cancels the
+request. Editor shortcuts never fire while typing in the composer.
+**Files:** `core/ai/{assistant_service,tools,tool_executor,tool_call_parser,editor_host}.dart`, `features/assistant/*`, `features/editor/editor_page.dart` · **Tests:** `test/core/ai/{assistant_service,tools}_test.dart`, `test/widgets/assistant_test.dart`
+
+### S32 · AI providers (bring your own key)
+OpenAI, Anthropic (native Messages API), Google Gemini, OpenRouter (free
+models only) and "Other provider" (any OpenAI-compatible HTTPS base URL; plain
+http only to localhost/emulator) plus **On-device only**. Keys are typed in
+Settings, kept in `SecretStore` (`reelsmith.ai.key.<mode>`: Android Keystore /
+Windows Credential Manager), read per request and never displayed again;
+a storage failure reads as "no key". A pasted key whose prefix matches another
+provider offers to switch. Errors map to readable chat messages (rejected key,
+quota, timeout, refusal). Test connection sends one tiny round without tools.
+**Files:** `core/ai/{providers,transport,direct_transports,secret_store,ai_services}.dart` · **Tests:** `test/core/ai/{parser_providers,transports,settings_services}_test.dart` (loopback HTTP server, no external network)
+
+### S33 · On-device planner (offline)
+`OfflinePlanner` is a network-free `ChatTransport`: it maps common phrases
+("first 10 seconds", "remove the first 3 seconds", "speed up 2x", "slow
+motion", "rotate left", "mute", "volume 150%", "make it vertical for Reels",
+"720p", "30 fps", "make a gif", "snapshot at 0:12", "extract audio as mp3",
+"export as mp4") to the same tool calls, so validation, review and limits are
+identical. Unknown text → help text. It is also the fallback when the service
+is not set up ("X is not set up yet; using the on-device assistant") or the
+network fails ("Online models unavailable (code); finishing on the device").
+Every suggestion chip is understood offline.
+**Files:** `core/ai/offline_planner.dart`, `assistant_service.dart` · **Tests:** `test/core/ai/offline_planner_test.dart`, `assistant_service_test.dart`
+
+### S34 · AI review (Accept / Reject)
+When a turn changed the edit, the panel shows "Keep the AI changes?" with a
+one-line summary. Accept keeps it; Reject restores the edit from before the
+turn (trim, crop, rotation, speed, volume…) and adds "Changes undone."
+Sending a new message accepts implicitly. Exports already queued are not
+undone (they are normal jobs in the queue).
+**Files:** `core/ai/assistant_service.dart`, `features/assistant/assistant_panel.dart` · **Tests:** `test/core/ai/assistant_service_test.dart`, `test/widgets/assistant_test.dart` (Reject restores, Accept)
+
+### S35 · What the AI sees (privacy)
+Only text leaves the device: the system prompt, clip metadata (duration,
+size, fps, codecs, audio flag, current edit, engine formats), the
+conversation and tool results. Never the video, frames, thumbnails, audio,
+file names or paths. `PrivacyGuard` rejects any outbound payload with media
+fields/parts, base64 media, local URIs, paths or media file names (also in
+the user's message); tool results are scrubbed (source name → "the current
+clip"). **What the AI sees** shows the exact context and the exact last request
+and can copy them. "Never use online AI" forces on-device mode.
+**Files:** `core/ai/{privacy_guard,transport,tool_executor}.dart`, `features/assistant/ai_context_view.dart` · **Tests:** `test/core/ai/privacy_guard_test.dart`, `transports_test.dart`, `test/widgets/assistant_test.dart` ("never the file name or path")
+
+### S36 · AI settings
+Settings → AI assistant (after Appearance): provider radio cards with a
+"Key saved" badge, obscured key field (Save key / Remove key), API address
+for Other provider (validated), model chips + custom id (validated, free-only
+for OpenRouter), "Never use online AI", Test connection, privacy note and an
+"Editor uses: model · provider" line. Persisted under `ai` in settings.json
+(`mode`, `models`, `customBaseUrl`, `localOnly`; unknown/invalid values drop
+to defaults); the key is not part of it. The editor's setup banner "Add key"
+opens Settings scrolled to this section. No filled primary button on Settings.
+**Files:** `features/settings/ai_settings_section.dart`, `core/settings/app_settings.dart`, `core/ai/ai_services.dart` · **Tests:** `test/widgets/settings_ai_test.dart`, `test/core/ai/settings_services_test.dart`
+
+### S37 · Redesign hierarchy
+Every page: nav → title + context → **one** accent primary → content →
+secondary (outlined/ghost) → metadata. Media: convert in the header (desktop)
+or sticky convert bar (phone); empty states offer one primary. Editor: the
+active tool's primary pinned at the panel bottom; the AI tab has none (the
+composer's Send is its action). Queue and Settings have none. The sidebar
+"Add videos" is tonal. Phone navigation is a floating pill inset from the edges
+and above the system gesture inset; the body, convert bar and progress pill end
+above it. Page entrance fade 260 ms (skipped with reduce-motion).
+**Files:** `lib/ui/*`, `lib/app/{app,theme}.dart`, `lib/features/*` · **Tests:** `test/widgets/redesign_test.dart`, `phone_layout_test.dart`
+
+### S38 · Bug-audit fixes (2026-12)
+Overwrite never targets another library/queued source (`protectedPaths`);
+Opus never goes into MOV/AVI (AAC/MP3 instead) and always ends with a legal
+`aformat` layout; MP4 `mov_text` → SRT for MKV; flip before rotate (matches
+preview/Android); fast merge refuses audio layout mismatches; retry refused
+when a newer job owns the output; cancelled frame exports clean up; custom
+quality clamps 0–63; probe/test-encode/thumbnail children are killed on
+timeout; Android: debounced foreground-service stop, guarded second pass and
+folder picker, separate `work` executor, GIF frames spilled to disk with a
+1 GiB budget.
+**Files:** `job_factory.dart`, `job_queue.dart`, `command_builder.dart`, `android_task_builder.dart`, `process_timeout.dart`, `media_info.dart`, Kotlin engine/service · **Tests:** `test/core/{command_builder,jobs,android_engine,app_controller_protect}_test.dart`, `test/e2e/audit_regressions_e2e_test.dart`

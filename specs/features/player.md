@@ -79,3 +79,4 @@ contract), platform/android-dart.md (AndroidPreviewPlayer), ui tokens (app/shell
 | Date | Commit | Change | Affected methods |
 |---|---|---|---|
 | 2026-11-21 | no-vcs | Created: Player page (playlist, overlay controls, keyboard, gestures, fullscreen, autoplay, loop, speed, fit) | all |
+| 2026-12-03 | no-vcs | Redesign: cinematic stage (radius 20, soft shadow), floating dark-glass control panel with accent seek bar and white circular play button, playlist on the muted tone with accent "Playing" row, `playerAddVideos` empty-state primary | build, _desktop, _compact, _Stage, _Controls, _Playlist |

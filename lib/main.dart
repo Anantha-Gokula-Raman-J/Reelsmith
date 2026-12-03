@@ -9,6 +9,7 @@ import 'package:window_manager/window_manager.dart';
 import 'app/app.dart';
 import 'app/app_controller.dart';
 import 'app/theme.dart';
+import 'core/ai/ai.dart';
 import 'core/engine/ffmpeg_engine.dart';
 import 'core/ffmpeg/ffmpeg_runner.dart';
 import 'core/ffmpeg/toolchain.dart';
@@ -33,7 +34,13 @@ Future<void> _mainAndroid() async {
   final queue = JobQueue(AndroidMediaExecutor());
   final controller = AppController(queue: queue, store: store, engineLoader: (_) => AndroidEngine.create());
   _wireQueueFeedback(controller);
-  runApp(ReelsmithApp(controller: controller, playerFactory: AndroidPreviewPlayer.new));
+  runApp(
+    ReelsmithApp(
+      controller: controller,
+      playerFactory: AndroidPreviewPlayer.new,
+      ai: AiServices(secrets: SecureSecretStore()),
+    ),
+  );
   await controller.init();
   // "Share to" Reelsmith adds videos to the library; "Open with" plays them.
   await AndroidEngine.listenShared(
@@ -70,7 +77,13 @@ Future<void> _mainWindows(List<String> args) async {
   await windowManager.setPreventClose(true);
   windowManager.addListener(_CloseGuard(controller));
 
-  runApp(ReelsmithApp(controller: controller, playerFactory: MediaKitPreviewPlayer.new));
+  runApp(
+    ReelsmithApp(
+      controller: controller,
+      playerFactory: MediaKitPreviewPlayer.new,
+      ai: AiServices(secrets: SecureSecretStore()),
+    ),
+  );
 
   await controller.init();
   // "Open with Reelsmith" (one file) plays it; several files / folders are

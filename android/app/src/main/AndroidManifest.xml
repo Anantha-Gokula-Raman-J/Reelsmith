@@ -9,9 +9,13 @@
     <!-- Android 7–10 only: writing outputs into Movies/Pictures/Music/Reelsmith.
          Android 11+ lets the app create its own files there without it. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- Only the AI assistant uses the network (text about the clip, never the video),
+         and only when the user connects an online AI service in Settings. -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:requestLegacyExternalStorage="true"
+        android:allowBackup="false"
         android:label="Reelsmith"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">

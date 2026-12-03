@@ -25,8 +25,9 @@ object SilentAudio {
 
     fun addTo(context: Context, src: String, dst: File, cancelled: () -> Boolean = { false }) {
         val ex = MediaExtractor()
-        if (src.startsWith("/")) ex.setDataSource(src) else ex.setDataSource(context, Uri.parse(src), null)
         try {
+            // Inside the try so the extractor is released when the source can't be opened.
+            if (src.startsWith("/")) ex.setDataSource(src) else ex.setDataSource(context, Uri.parse(src), null)
             var videoTrack = -1
             var videoFormat: MediaFormat? = null
             for (i in 0 until ex.trackCount) {

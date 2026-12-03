@@ -17,21 +17,21 @@ Depends on: core/engine, core/ffmpeg (executor types), core/models, features/edi
 | `AndroidEngine.create` | android_engine.dart:39 | `init` → sdk, encoders (MIME list), dirs |
 | `AndroidEngine.filesDir` | android_engine.dart:61 | Settings folder before engine creation |
 | `AndroidEngine.listenShared` | android_engine.dart:70 | Share-to / Open-with videos: pull launch `sharedUris`, then handle native `shared` calls; payload `{uris, view}` (bare list = share); VIEW → `onView`, SEND → `onUris`; `file://` → path |
-| `AndroidEngine.caps` | android_engine.dart:98 | MP4, device codecs, GIF, AAC, share; no CPU/GPU picker |
-| `AndroidEngine.outputRoots` | android_engine.dart:120 | Movies/Pictures/Music/Reelsmith |
-| `AndroidEngine.probe` | android_engine.dart:126 | `probe` → `MediaInfo.fromAndroid` |
-| `AndroidEngine.thumbnail` | android_engine.dart:137 | `thumbnail` → cached JPEG path |
-| `AndroidEngine.filmstrip` | android_engine.dart:146 | `filmstrip` (one native retriever) |
-| `AndroidEngine.isAvailable` | android_engine.dart:164 | cpu backend + device encoder |
-| `AndroidEngine.open` / `reveal` / `share` | android_engine.dart:173, :176, :179 | intents via MediaStore URI |
-| `AndroidEngine.pickVideos` | android_engine.dart:182 | SAF multi-select → content URIs |
-| `AndroidEngine.pickFolder` | android_engine.dart:185 | SAF tree → video URIs (optional recursion) |
-| `AndroidMediaExecutor.run` | android_engine.dart:201 | run task, progress, cancel, result mapping |
+| `AndroidEngine.caps` | android_engine.dart:108 | MP4, device codecs, GIF, AAC, share; no CPU/GPU picker |
+| `AndroidEngine.outputRoots` | android_engine.dart:130 | Movies/Pictures/Music/Reelsmith |
+| `AndroidEngine.probe` | android_engine.dart:136 | `probe` → `MediaInfo.fromAndroid` |
+| `AndroidEngine.thumbnail` | android_engine.dart:147 | `thumbnail` → cached JPEG path |
+| `AndroidEngine.filmstrip` | android_engine.dart:156 | `filmstrip` (one native retriever) |
+| `AndroidEngine.isAvailable` | android_engine.dart:174 | cpu backend + device encoder |
+| `AndroidEngine.open` / `reveal` / `share` | android_engine.dart:183, :186, :189 | intents via MediaStore URI |
+| `AndroidEngine.pickVideos` | android_engine.dart:192 | SAF multi-select → content URIs |
+| `AndroidEngine.pickFolder` | android_engine.dart:195 | SAF tree → video URIs (optional recursion) |
+| `AndroidMediaExecutor.run` | android_engine.dart:211 | run task, progress, cancel, result mapping |
 | `AndroidPreviewPlayer` (ctor → `_create`) | android_preview_player.dart:15, :42 | `create` → id + textureId; subscribe events (injectable channel/events for tests) |
-| `AndroidPreviewPlayer.handleEvent` | android_preview_player.dart:54 | Native event → pos/dur/playing, rotation, display size (`w`/`h` arrive with rotation applied by `ReelsmithPlayerHost.emit`), `ended` edge → `completedStream`, `error` (deduped) → `errorStream` |
-| `AndroidPreviewPlayer.open/play/pause/playOrPause/seek(fast:)/setVolume/setRate/setLooping` | android_preview_player.dart:114–138 | Player commands (`seek` sends `fast`; `loop` method) |
-| `AndroidPreviewPlayer.buildView(fit:)` | android_preview_player.dart:141 | `Texture` in `RotatedBox(rotation)` inside `FittedBox(fit)` sized to the display size |
-| `AndroidPreviewPlayer.dispose` | android_preview_player.dart:115 | release native player |
+| `AndroidPreviewPlayer.handleEvent` | android_preview_player.dart:65 | Native event → pos/dur/playing, rotation, display size (`w`/`h` arrive with rotation applied by `ReelsmithPlayerHost.emit`), `ended` edge → `completedStream`, `error` (deduped) → `errorStream` |
+| `AndroidPreviewPlayer.open/play/pause/playOrPause/seek(fast:)/setVolume/setRate/setLooping` | android_preview_player.dart:126–150 | Player commands (`seek` sends `fast`; `loop` method) |
+| `AndroidPreviewPlayer.buildView(fit:)` | android_preview_player.dart:153 | `Texture` in `RotatedBox(rotation)` inside `FittedBox(fit)` sized to the display size |
+| `AndroidPreviewPlayer.dispose` | android_preview_player.dart:190 | release native player; the Dart side is always released |
 
 ## 3. Data Flows
 - Engine start: `AppController.init -> AndroidEngine.create -> engineChannel.invokeMapMethod('init') -> ReelsmithEngine.init (native)`
@@ -71,6 +71,9 @@ Depends on: core/engine, core/ffmpeg (executor types), core/models, features/edi
 - Player: calls before `create` completes are awaited (`_ready`); calls after dispose ignored; rotation from events applied as quarter turns when the SurfaceProducer doesn't handle it; double dispose is a no-op
 - Shared videos: `file://` URIs become POSIX paths, content URIs pass through; empty lists never call back; duplicates are dropped by `addPaths`; a content URI the sender did not grant shows as "Unsupported or corrupt file"
 - Labels: SDK → Android version name (`_release` :86); API 24–37 map to Android 7–17
+- Player create failure: `_create` catches the native `create` error, reports it once on `errorStream` and turns every later command into a no-op (no unhandled async errors in pages) (android_preview_player.dart:42–)
+- Player dispose: a native `dispose` PlatformException (native player already gone) is ignored and the Dart side (subscription, all streams) is always released; second dispose is a no-op (:190–)
+- Executor cancel: errors from the native `cancel` call are ignored; a token cancelled after the run finished sends nothing (`finished` flag) (android_engine.dart:227–247)
 
 ## 6. History
 | Date | Commit | Change | Affected methods |
@@ -79,3 +82,4 @@ Depends on: core/engine, core/ffmpeg (executor types), core/models, features/edi
 | 2026-11-15 | no-vcs | `listenShared`: Share-to / Open-with videos now reach the library (Dart side was missing); line refs refreshed | AndroidEngine.listenShared |
 | 2026-11-15 | no-vcs | `_release` labels for Android 7–10 (minSdk 24) | AndroidEngine.label |
 | 2026-11-21 | no-vcs | Player support: handleEvent (size, ended, error), seek fast flag, setLooping, buildView(fit) with aspect FittedBox, injectable channel; listenShared onView + map payload | AndroidPreviewPlayer.*, AndroidEngine.listenShared |
+| 2026-12-04 | no-vcs | Edge cases: preview-player create failure reported once then no-op; dispose always releases the Dart side; executor ignores native cancel errors and never cancels a finished run; line refs refreshed | AndroidPreviewPlayer._create/dispose, AndroidMediaExecutor.run |

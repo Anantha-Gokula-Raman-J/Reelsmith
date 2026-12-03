@@ -15,12 +15,13 @@ Depends on: app (`AppScope`, `AppController`), features/convert-panel, ui widget
 ## 2. APIs and Use Cases
 | API | Entry point (file:line) | Use case |
 |---|---|---|
-| `LibraryPage.build` | library_page.dart:21 | Compact → `_CompactLibrary` (:23); wide row / stacked |
-| `_MediaList.build` | library_page.dart:58 | Desktop list, header counts, select-all |
-| `_SelectionMenu.build` | library_page.dart:158 | Extract audio, merge fast/re-encode, GIFs, remove/clear |
-| `_MediaTile.build` | library_page.dart:234 | Desktop row actions |
-| `_ConvertPanel.build` | library_page.dart:368 | Desktop options + "Convert N videos" |
-| `mediaSummary` | library_page.dart:211 | Info line |
+| `LibraryPage.build` | library_page.dart:22 | Compact → `_CompactLibrary`; empty → `_EmptyLibrary` (:60, primary "Add files" key `addFiles`, quiet "Add folder"); ≥ 1040 px grid + 360 px options panel, else stacked |
+| `_MediaGrid.build` | library_page.dart:98 | Desktop header (title + selection context; secondary Add / Add folder / More; primary `convertSelected` "Convert N videos" rightmost), select-all row, bento grid (columns from width, extent from `_MediaCard.heightFor`) |
+| `_SelectionMenu.build` | library_page.dart:195 | Extract audio, merge fast/re-encode, GIFs, remove/clear |
+| `_MediaCardState.build` | library_page.dart:306 | Bento card: 16:9 poster (zoom 1.03 on hover), duration badge, select dot, Play disc (shown on hover, on keyboard focus, after a touch and always on Android/iOS); name, specs, size + Edit / Convert only / Remove; hover lift 2 px; selected = accent ring |
+| `_ConvertPanel.build` | library_page.dart:563 | Desktop options (no button — the primary lives in the header) + "Saves to … Change" metadata |
+| `mediaSummary` / `mediaSpecs` | library_page.dart:248, :267 | Info line / card specs line |
+
 | `outputLocationText` | library_page.dart:453 | Where outputs go (fixed roots on Android) |
 | `convertSummary` | library_page.dart:465 | `Visually lossless · H.265 · MP4` |
 | `startConvert` | library_page.dart:471 | Convert + snackbar (phone + row menu) |
@@ -30,16 +31,16 @@ Depends on: app (`AppScope`, `AppController`), features/convert-panel, ui widget
 | `_CompactTile.build` | library_page.dart:679 | Phone card |
 
 ## 3. Data Flows
-- Select all: `_MediaList.build (:119/:123) | _CompactLibrary.build (:619) -> AppController.selectAll`
-- Toggle: `_MediaTile.build (:243/:248) | _CompactTile.build (:694) -> AppController.toggleSelected`
-- Play: `_MediaTile.build (Play button :290) | _CompactTile menu 'play' (:760) -> AppController.openInPlayer` (specs/features/player.md)
-- Open editor: `_MediaTile.build (:292) | _CompactTile.build (long-press :695, menu :757) -> AppController.openInEditor`
-- Single convert (desktop): `_MediaTile.build (:299) -> AppController.convert([item]) -> JobFactory.convert -> JobQueue.addAll`
+- Select all: `_MediaGrid.build (:119/:123) | _CompactLibrary.build (:619) -> AppController.selectAll`
+- Toggle: `_MediaCardState.build (:243/:248) | _CompactTile.build (:694) -> AppController.toggleSelected`
+- Play: `_MediaCardState.build (Play button :290) | _CompactTile menu 'play' (:760) -> AppController.openInPlayer` (specs/features/player.md)
+- Open editor: `_MediaCardState.build (:292) | _CompactTile.build (long-press :695, menu :757) -> AppController.openInEditor`
+- Single convert (desktop): `_MediaCardState.build (:299) -> AppController.convert([item]) -> JobFactory.convert -> JobQueue.addAll`
 - Single convert (phone menu): `_CompactTile.build -> startConvert -> AppController.convert`
-- Batch convert: `_ConvertPanel.build (:431) | _CompactLibrary.build (convert bar) -> startConvert -> AppController.convert(selectedItems)`
+- Batch convert: `_MediaGrid.build (header primary) | _CompactLibrary.build (convert bar) -> startConvert -> AppController.convert(selectedItems)`
 - Options: `_ConvertPanel.build (:396) | showConvertOptionsSheet (:547) -> ConvertOptionsPanel.onChanged -> AppController.updateSettings`
 - Add (phone): `_CompactLibrary.build -> showAddSheet -> onAddFiles | onAddFolder (_HomeShellState._addFiles | _addFolder)`
-- Remove: `_MediaList.build (:132) | _SelectionMenu.build (:196, :201) | _MediaTile.build (:311) | _CompactTile.build (:761) -> AppController.removeItems`
+- Remove: `_MediaGrid.build (:132) | _SelectionMenu.build (:196, :201) | _MediaCardState.build (:311) | _CompactTile.build (:761) -> AppController.removeItems`
 - Extract audio / merge / GIFs: `_SelectionMenu.build (:175 / :180, :185 / :190) -> AppController.extractAudio | merge | animated`
 - Snackbar "View": `-> AppController.go(AppPage.queue)`; desktop "Change": `_ConvertPanel.build (:407) -> AppController.go(AppPage.settings)`
 
@@ -47,7 +48,7 @@ Depends on: app (`AppScope`, `AppController`), features/convert-panel, ui widget
 | Entry point (method) | Usage summary | Input parameters |
 |---|---|---|
 | `LibraryPage.build` | Layout | `onAddFiles`, `onAddFolder` |
-| `_MediaList.build` / `_MediaTile.build` / `_ConvertPanel.build` | Desktop UI | `item` / — |
+| `_MediaGrid.build` / `_MediaCardState.build` / `_ConvertPanel.build` | Desktop UI | `item` / — |
 | `_CompactLibrary.build` / `_CompactTile.build` | Phone UI | `onAddFiles`, `onAddFolder` / `item` |
 | `_SelectionMenu.build` | Batch actions | `selected` |
 | `startConvert` | Convert + feedback | `context`, `selected` |
@@ -69,3 +70,6 @@ Depends on: app (`AppScope`, `AppController`), features/convert-panel, ui widget
 | 2026-11-15 | no-vcs | Initial spec generated | all |
 | 2026-11-15 | no-vcs | Phone layout (`_CompactLibrary`, `_CompactTile`, sheets), shared helpers (`startConvert`, `convertSummary`, `outputLocationText`); line refs refreshed | LibraryPage.build, new helpers |
 | 2026-11-21 | no-vcs | Play action on desktop tiles and the phone menu; poster widget made public as MediaPoster (reused by the player playlist); selection styled with the focus ring | _MediaTile.build, _CompactTile.build, MediaPoster |
+| 2026-12-03 | no-vcs | Redesign: `_MediaList`/`_MediaTile` → `_MediaGrid` + bento `_MediaCard` (hover lift + poster zoom, accent selection ring); "Convert N" primary moved to the page header; `_EmptyLibrary` (one primary + quiet folder action); phone convert bar = raised sticky card (key `convertBar`) above the floating nav; `mediaSpecs` | LibraryPage.build, _EmptyLibrary, _MediaGrid.build, _MediaCardState.build, _ConvertPanel.build, _CompactLibrary.build, _CompactTile.build, MediaPoster |
+| 2026-12-03 | no-vcs | Play disc reachable without a mouse: visible on keyboard focus, after the first touch on a card and always on touch platforms (key `cardPlayDisc`) | _MediaCardState.build |
+| 2026-12-04 | no-vcs | "Make GIFs of whole videos" queued nothing: a lazy `map(...).length` never called `animated()`; now a list literal; widget coverage (test/widgets/coverage_library_test.dart) | _SelectionMenu |

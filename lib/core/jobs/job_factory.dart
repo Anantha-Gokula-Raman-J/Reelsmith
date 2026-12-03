@@ -12,7 +12,9 @@ import 'job.dart';
 /// Turns user intent (media + options) into [Job]s with planned output paths.
 ///
 /// Output path rules (see docs/harness/SPECS.md §Output naming):
-///  * never equal to an input path (source files are never overwritten),
+///  * never equal to an input path (source files are never overwritten) —
+///    this job's input and every `protectedPaths` entry (other library
+///    items, inputs of unfinished jobs), whatever the overwrite policy,
 ///  * never equal to another unfinished job's output ([reserved]),
 ///  * `rename` policy appends ` (2)`, ` (3)`… ; `skip` yields a skipped job.
 class JobFactory {
@@ -71,20 +73,25 @@ class JobFactory {
     final dir = outputDirFor(input, out, kind: kind);
     var name = sanitizeFileName('$stem${out.suffix}');
     var desired = joinPath(dir, '$name.$extension');
+    // Every protected source: this job's input plus [otherInputs] (the whole
+    // library and the inputs of unfinished jobs, passed by AppController).
     final inputs = [input, ...otherInputs];
     if (inputs.any((i) => samePath(i, desired))) {
       name = sanitizeFileName('$stem${out.suffix} (compressed)');
       desired = joinPath(dir, '$name.$extension');
     }
-    final claimed = reserved.any((r) => samePath(r, desired));
+    // A source path counts as claimed like a reserved output, so even the
+    // overwrite policy never targets another source file (rule 3).
+    final blocked = {...reserved, ...inputs};
+    final claimed = blocked.any((r) => samePath(r, desired));
     switch (out.overwrite) {
       case OverwritePolicy.overwrite:
-        return claimed ? uniquePath(desired, reserved: reserved, exists: _exists) : desired;
+        return claimed ? uniquePath(desired, reserved: blocked, exists: _exists) : desired;
       case OverwritePolicy.skip:
         if (_exists(desired)) return null;
-        return claimed ? uniquePath(desired, reserved: reserved, exists: _exists) : desired;
+        return claimed ? uniquePath(desired, reserved: blocked, exists: _exists) : desired;
       case OverwritePolicy.rename:
-        return uniquePath(desired, reserved: reserved, exists: _exists);
+        return uniquePath(desired, reserved: blocked, exists: _exists);
     }
   }
 
@@ -117,10 +124,18 @@ class JobFactory {
     required ConvertOptions options,
     required OutputSettings out,
     required Set<String> reserved,
+    Iterable<String> protectedPaths = const [],
     EditSpec edit = EditSpec.empty,
   }) {
     final o = options.normalized();
-    final output = planOutput(input: media.path, stem: baseName(media.name), extension: o.container.extension, out: out, reserved: reserved);
+    final output = planOutput(
+      input: media.path,
+      stem: baseName(media.name),
+      extension: o.container.extension,
+      out: out,
+      reserved: reserved,
+      otherInputs: [...protectedPaths],
+    );
     if (output == null) return _skipped(JobKind.convert, media, 'Output already exists');
     try {
       final cmd = builder.convert(media: media, options: o, output: output, edit: edit);
@@ -157,9 +172,18 @@ class JobFactory {
     required GifOptions gif,
     required OutputSettings out,
     required Set<String> reserved,
+    Iterable<String> protectedPaths = const [],
     EditSpec edit = EditSpec.empty,
   }) {
-    final output = planOutput(input: media.path, stem: baseName(media.name), extension: gif.format.extension, out: out, reserved: reserved, kind: JobKind.gif);
+    final output = planOutput(
+      input: media.path,
+      stem: baseName(media.name),
+      extension: gif.format.extension,
+      out: out,
+      reserved: reserved,
+      otherInputs: [...protectedPaths],
+      kind: JobKind.gif,
+    );
     if (output == null) return _skipped(JobKind.gif, media, 'Output already exists');
     try {
       return Job(
@@ -182,6 +206,7 @@ class JobFactory {
     required SnapshotFormat format,
     required OutputSettings out,
     required Set<String> reserved,
+    Iterable<String> protectedPaths = const [],
     EditSpec edit = EditSpec.empty,
   }) {
     final stamp = formatClock(at, millis: true).replaceAll(':', '-').replaceAll('.', '_');
@@ -192,6 +217,7 @@ class JobFactory {
       extension: format.extension,
       out: out.copyWith(overwrite: out.overwrite == OverwritePolicy.skip ? OverwritePolicy.rename : out.overwrite),
       reserved: reserved,
+      otherInputs: [...protectedPaths],
     )!;
     return Job(
       id: _id(),
@@ -210,11 +236,12 @@ class JobFactory {
     required SnapshotFormat format,
     required OutputSettings out,
     required Set<String> reserved,
+    Iterable<String> protectedPaths = const [],
     EditSpec edit = EditSpec.empty,
   }) {
     final dir = uniquePath(
       joinPath(outputDirFor(media.path, out, kind: JobKind.frames), sanitizeFileName('${baseName(media.name)}_frames')),
-      reserved: reserved,
+      reserved: {...reserved, ...protectedPaths},
       exists: _exists,
     );
     try {
@@ -239,9 +266,18 @@ class JobFactory {
     required int bitrateKbps,
     required OutputSettings out,
     required Set<String> reserved,
+    Iterable<String> protectedPaths = const [],
     EditSpec edit = EditSpec.empty,
   }) {
-    final output = planOutput(input: media.path, stem: baseName(media.name), extension: format.extension, out: out, reserved: reserved, kind: JobKind.audio);
+    final output = planOutput(
+      input: media.path,
+      stem: baseName(media.name),
+      extension: format.extension,
+      out: out,
+      reserved: reserved,
+      otherInputs: [...protectedPaths],
+      kind: JobKind.audio,
+    );
     if (output == null) return _skipped(JobKind.audio, media, 'Output already exists');
     try {
       return Job(
@@ -264,6 +300,7 @@ class JobFactory {
     required ConvertOptions options,
     required OutputSettings out,
     required Set<String> reserved,
+    Iterable<String> protectedPaths = const [],
   }) {
     final first = inputs.first;
     // Fixed roots (Android) always produce MP4; content URIs have no extension.
@@ -277,7 +314,7 @@ class JobFactory {
       extension: ext,
       out: out.copyWith(overwrite: out.overwrite == OverwritePolicy.skip ? OverwritePolicy.rename : out.overwrite),
       reserved: reserved,
-      otherInputs: inputs.map((m) => m.path).toList(),
+      otherInputs: [...inputs.map((m) => m.path), ...protectedPaths],
     )!;
     try {
       final cmd = reencode

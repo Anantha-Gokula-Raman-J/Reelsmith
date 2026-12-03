@@ -43,7 +43,7 @@ Depends on: core (engine, jobs, settings, models, util).
 - Add media: `_HomeShellState._addFiles | _addFolder | DropTarget.onDragDone | _mainWindows -> AppController.addPaths -> isContentUri | scanVideoFolder | isVideoPath -> samePath -> AppController._probe`
 - Probe item: `AppController._probe -> prober (MediaEngine.probe) -> MediaEngine.thumbnail`
 - Settings change: `<features handler> -> AppController.updateSettings -> EngineCapabilities.sanitize -> ConvertOptions.normalized -> SettingsStore.save`
-- Convert: `_ConvertPanel | startConvert | EditorViewState._exportTab -> AppController.convert -> JobFactory.convert -> AppController._enqueue -> JobQueue.addAll`
+- Convert: `_ConvertPanel | startConvert | EditorViewState._exportTab -> AppController.convert -> AppController._protectedPaths -> JobFactory.convert -> AppController._enqueue -> JobQueue.addAll`
 - GIF / snapshot / frames / audio / merge: `<handler> -> AppController.animated|snapshot|frames|extractAudio|merge -> JobFactory.<kind> -> JobQueue.addAll`
 - Player: `MediaTile Play | PlayerPage playlist | _onKey N/P | autoplay -> AppController.openInPlayer | playerStep -> playerNeighbour -> openInPlayer -> HomeShell.build -> PlayerPage`
 - Open with: `_mainAndroid onView | _mainWindows (single file arg) -> AppController.playPath -> addPaths -> samePath -> openInPlayer`
@@ -75,6 +75,7 @@ Depends on: core (engine, jobs, settings, models, util).
 - `LibraryItem.name` before/without probe: content URI → decoded document name or `Video <id>` (:29)
 - `openInEditor` refuses unusable or audio-only items; removing the editor's item clears it
 - Batch reservations prevent output collisions within one call
+- Every job-creating method passes `protectedPaths` = all library item paths + `queue.activeInputs` (`_protectedPaths`), so no output (even with "Same folder" + "Overwrite") can equal another source file — e.g. `a.mkv` → MP4 next to a library `a.mp4` becomes `a (compressed).mp4` (rule 3)
 - Output actions are no-ops when no engine
 
 ## 6. History
@@ -83,3 +84,5 @@ Depends on: core (engine, jobs, settings, models, util).
 | 2026-11-15 | no-vcs | Initial spec generated | all |
 | 2026-11-15 | no-vcs | Engine abstraction: `engineLoader`, `attachEngine`, `redetect`, `caps`, engine-delegated output actions (replaces toolchain/thumbnails fields, `attachToolchain`, static Explorer helpers); content-URI support | init, attachEngine, redetect, updateSettings, addPaths, _probe, open/reveal/shareOutput, LibraryItem.name |
 | 2026-11-21 | no-vcs | Player APIs: AppPage.player, playerItem, playlist, currentPlayerItem, openInPlayer, playPath, playerNeighbour, playerStep; removeItems clears playerItem | AppController |
+| 2026-12-03 | no-vcs | Audit 02 #1: `_protectedPaths` passed to every JobFactory call (library + active job inputs) | convert, animated, snapshot, frames, extractAudio, merge |
+| 2026-12-03 | no-vcs | `extractAudio(format:)` (assistant picks the audio format without changing settings); `openAiSettings` / `takeAiSettingsReveal` (editor "Add key" → Settings AI section) | extractAudio, openAiSettings, takeAiSettingsReveal |

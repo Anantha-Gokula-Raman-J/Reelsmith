@@ -6,16 +6,32 @@ import 'package:flutter/services.dart';
 
 import '../../app/app.dart';
 import '../../app/app_controller.dart';
+import '../../core/ai/ai.dart';
 import '../../core/jobs/job.dart';
 import '../../core/models/edit_spec.dart';
 import '../../core/models/options.dart';
 import '../../core/util/time_format.dart';
 import '../../ui/widgets.dart';
+import '../assistant/assistant_panel.dart';
 import '../convert/convert_options_panel.dart';
 import '../library/library_page.dart' show mediaSummary;
 import 'crop_overlay.dart';
 import 'preview_player.dart';
 import 'trim_timeline.dart';
+
+/// Tools in the editor's side panel (one tab each).
+enum EditorTool {
+  ai('AI', Icons.auto_awesome_rounded),
+  adjust('Adjust', Icons.tune_rounded),
+  export('Export', Icons.movie_creation_outlined),
+  gif('GIF', Icons.gif_box_outlined),
+  snapshot('Snapshot', Icons.photo_camera_outlined),
+  audio('Audio', Icons.music_note_outlined);
+
+  const EditorTool(this.label, this.icon);
+  final String label;
+  final IconData icon;
+}
 
 class EditorPage extends StatelessWidget {
   const EditorPage({super.key});
@@ -69,7 +85,16 @@ class EditorView extends StatefulWidget {
   State<EditorView> createState() => EditorViewState();
 }
 
-class EditorViewState extends State<EditorView> {
+class EditorViewState extends State<EditorView> with SingleTickerProviderStateMixin implements AiEditorHost {
+  /// Active tool tab (the assistant first).
+  late final TabController toolTabs = TabController(length: tools.length, vsync: this)..addListener(_onToolTab);
+  EditorTool _tool = tools.first;
+
+  void _onToolTab() {
+    final tool = tools[toolTabs.index];
+    if (tool != _tool && mounted) setState(() => _tool = tool);
+  }
+
   late final PreviewPlayer _player;
   final _subs = <StreamSubscription<Object?>>[];
   final position = ValueNotifier<Duration>(Duration.zero);
@@ -124,6 +149,8 @@ class EditorViewState extends State<EditorView> {
     );
     unawaited(_player.open(widget.item.path));
     _loadThumbs();
+    _controller = AppScope.read(context);
+    assistant = AppScope.ai(context).createAssistant(this, () => _controller.settings);
     WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
   }
 
@@ -147,16 +174,129 @@ class EditorViewState extends State<EditorView> {
       s.cancel();
     }
     unawaited(_player.dispose());
+    toolTabs.dispose();
+    // Stop a running turn; dispose once it has unwound (it notifies on exit).
+    final a = assistant;
+    if (a.running) {
+      a.cancel();
+      void done() {
+        if (a.running) return;
+        a.removeListener(done);
+        scheduleMicrotask(a.dispose);
+      }
+
+      a.addListener(done);
+    } else {
+      a.dispose();
+    }
     position.dispose();
     _focus.dispose();
     super.dispose();
   }
 
   // --------------------------------------------------------------------------
+  // Assistant (AiEditorHost): text-only clip state + validated actions
+  // --------------------------------------------------------------------------
+
+  /// One assistant per open clip; disposed with the view.
+  late final AssistantService assistant;
+  late final AppController _controller;
+
+  @override
+  AiClipState get state {
+    final info = widget.item.info!;
+    return AiClipState(
+      caps: _controller.caps,
+      duration: duration,
+      width: srcW,
+      height: srcH,
+      fps: fps,
+      hasAudio: info.hasAudio,
+      rotation: info.video?.rotation ?? 0,
+      videoCodec: info.video?.codec,
+      audioCodec: info.hasAudio ? info.audioStreams.first.codec : null,
+      edit: exportEdit,
+      playhead: position.value,
+      sourceName: widget.item.name,
+    );
+  }
+
+  /// Applies a whole edit from the assistant: trim → handles, crop → overlay,
+  /// the rest → [edit] (preview rotation/flip, Adjust controls).
+  @override
+  void applyEdit(EditSpec e) {
+    if (!mounted) return;
+    setState(() {
+      final tr = e.trim;
+      start = tr == null ? Duration.zero : clampDuration(tr.start, Duration.zero, duration);
+      end = tr == null ? duration : clampDuration(tr.end, start, duration);
+      final c = e.crop;
+      cropEnabled = c != null;
+      if (c != null) {
+        crop = c;
+        cropAspect = _knownAspect(c);
+      } else {
+        cropAspect = null;
+      }
+      edit = e.copyWith(clearTrim: true, clearCrop: true);
+    });
+  }
+
+  static const _aspects = <double>[16 / 9, 9 / 16, 1, 4 / 3, 4 / 5, 21 / 9];
+
+  /// The crop chip matching [c]'s ratio (so the Adjust tab shows it), else free.
+  static double? _knownAspect(CropRect c) {
+    final r = c.width / c.height;
+    for (final a in _aspects) {
+      if ((r - a).abs() / a < 0.01) return a;
+    }
+    return null;
+  }
+
+  /// Throws the queue's message when a job could not even start (shown as a failed step).
+  Job _checked(Job job) {
+    if (job.status.isFinished && job.status != JobStatus.done) throw StateError(job.message);
+    return job;
+  }
+
+  void _assertExportable() {
+    if (!mounted) throw StateError('The editor was closed.');
+    final errs = validationErrors;
+    if (errs.isNotEmpty) throw StateError(errs.first);
+  }
+
+  static String _lowerFirst(String s) => s.isEmpty ? s : s[0].toLowerCase() + s.substring(1);
+
+  @override
+  String exportVideo(OutputContainer container, QualityMode quality) {
+    _assertExportable();
+    final options = _controller.caps.sanitize(_controller.settings.convert.copyWith(container: container, quality: quality)).normalized();
+    _checked(_controller.convert([widget.item], edit: exportEdit, options: options).first);
+    return 'Added to the queue: ${container.label}, ${_lowerFirst(quality.label)}';
+  }
+
+  @override
+  String exportGif({int? fps, int? width}) {
+    _assertExportable();
+    final g = _controller.settings.gif.copyWith(fps: fps, width: width);
+    _checked(_controller.animated(widget.item, edit: exportEdit, gif: g));
+    return 'Added to the queue: ${g.format == AnimatedFormat.gif ? 'GIF' : 'WebP'}, ${g.fps} fps${g.width > 0 ? ', ${g.width} px wide' : ''}';
+  }
+
+  @override
+  String extractAudio(AudioExportFormat format) {
+    _assertExportable();
+    _checked(_controller.extractAudio([widget.item], edit: exportEdit, format: format).first);
+    return 'Added to the queue: ${format.label} audio';
+  }
+
+  // --------------------------------------------------------------------------
   // Actions
   // --------------------------------------------------------------------------
 
+  @override
   Future<void> seek(Duration to) async {
+    if (!mounted) return;
     final v = clampDuration(to, Duration.zero, duration);
     position.value = v;
     await _player.seek(v);
@@ -206,10 +346,20 @@ class EditorViewState extends State<EditorView> {
     );
   }
 
-  void snapshot() {
-    final c = AppScope.read(context);
-    final job = c.snapshot(widget.item, position.value, edit: snapshotApplyEdits ? exportEdit : EditSpec.empty);
-    _snack('Snapshot at ${formatClock(position.value, millis: true)} → ${job.outputPath.split('\\').last}', job: job);
+  /// Captures a frame. From the UI ([at] null: the playhead) it shows a
+  /// snackbar; from the assistant ([at] given) it returns the step text and
+  /// throws when the job could not start.
+  @override
+  String snapshot([Duration? at]) {
+    if (!mounted) throw StateError('The editor was closed.');
+    final when = at ?? position.value;
+    final job = _controller.snapshot(widget.item, when, edit: snapshotApplyEdits ? exportEdit : EditSpec.empty);
+    if (at == null) {
+      _snack('Snapshot at ${formatClock(when, millis: true)} → ${job.outputPath.split('\\').last}', job: job);
+    } else {
+      _checked(job);
+    }
+    return 'Added to the queue: snapshot at ${formatClock(when, millis: true)}';
   }
 
   List<String> get validationErrors => exportEdit.validate(duration: duration, srcWidth: srcW, srcHeight: srcH);
@@ -218,7 +368,16 @@ class EditorViewState extends State<EditorView> {
     if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
     // Don't steal keys while typing in a text field.
     final primary = FocusManager.instance.primaryFocus;
-    if (primary != null && primary != _focus && primary.context?.widget is EditableText) return KeyEventResult.ignored;
+    // The primary node of a text field belongs to the Focus *inside* its
+    // EditableText, so look up the tree (typing "i", "o" or a space in the
+    // assistant composer must not trim or play).
+    final fieldCtx = primary?.context;
+    if (primary != null &&
+        primary != _focus &&
+        fieldCtx != null &&
+        (fieldCtx.widget is EditableText || fieldCtx.findAncestorWidgetOfExactType<EditableText>() != null)) {
+      return KeyEventResult.ignored;
+    }
     final shift = HardwareKeyboard.instance.isShiftPressed;
     switch (e.logicalKey) {
       case LogicalKeyboardKey.space:
@@ -252,11 +411,16 @@ class EditorViewState extends State<EditorView> {
   // UI
   // --------------------------------------------------------------------------
 
+  /// Tool tabs, in order: the assistant first (and selected on open); the tab
+  /// strip scrolls, so six tools fit a 330 px panel and a phone.
+  static const tools = [EditorTool.ai, EditorTool.adjust, EditorTool.export, EditorTool.gif, EditorTool.snapshot, EditorTool.audio];
+
   @override
   Widget build(BuildContext context) {
     final c = AppScope.of(context);
     final t = Theme.of(context);
     if (isCompact(context)) return Focus(focusNode: _focus, onKeyEvent: _onKey, child: _buildCompact(t));
+    final k = AppTokens.of(context);
     return Focus(
       focusNode: _focus,
       onKeyEvent: _onKey,
@@ -271,34 +435,21 @@ class EditorViewState extends State<EditorView> {
                   behavior: HitTestBehavior.translucent,
                   onTap: () => _focus.requestFocus(),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                    padding: const EdgeInsets.fromLTRB(Space.s6, Space.s5, Space.s6, Space.s4),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
-                          children: [
-                            IconButton(tooltip: 'Back to media', onPressed: () => c.go(AppPage.library), icon: const Icon(Icons.arrow_back_rounded)),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(widget.item.name, style: t.textTheme.titleMedium, overflow: TextOverflow.ellipsis),
-                                  Text(
-                                    mediaSummary(widget.item.info!),
-                                    style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
+                        PageHeader(
+                          leading: IconButton(tooltip: 'Back to media', onPressed: () => c.go(AppPage.library), icon: const Icon(Icons.arrow_back_rounded)),
+                          title: widget.item.name,
+                          subtitle: mediaSummary(widget.item.info!),
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: Space.s4),
+                        // Preview first and dominant.
                         Expanded(child: _buildPreview(t)),
-                        const SizedBox(height: 12),
-                        _buildTransport(t),
-                        const SizedBox(height: 10),
+                        const SizedBox(height: Space.s3),
+                        Center(child: _buildTransport(t)),
+                        const SizedBox(height: Space.s3),
                         ValueListenableBuilder<Duration>(
                           valueListenable: position,
                           builder: (_, pos, _) => TrimTimeline(
@@ -312,15 +463,21 @@ class EditorViewState extends State<EditorView> {
                             onSeek: seek,
                           ),
                         ),
-                        const SizedBox(height: 8),
+                        const SizedBox(height: Space.s2),
                         _buildTrimRow(t),
                       ],
                     ),
                   ),
                 ),
               ),
-              VerticalDivider(width: 1, color: t.colorScheme.outlineVariant),
-              SizedBox(width: panelWidth, child: _buildPanel(t)),
+              SizedBox(
+                width: panelWidth,
+                child: Material(
+                  color: k.muted,
+                  shape: Border(left: BorderSide(color: k.border)),
+                  child: _buildPanel(t),
+                ),
+              ),
             ],
           );
         },
@@ -328,16 +485,26 @@ class EditorViewState extends State<EditorView> {
     );
   }
 
-  /// Phone layout: preview (max ~36% of the height), transport, timeline and
-  /// trim controls on top; the tool tabs fill the rest and scroll.
-  Widget _buildCompact(ThemeData t) {
+  /// Phone layout: preview (max ~30% of the height), transport, timeline and
+  /// trim controls on top; the tool tabs fill the rest and scroll, with the
+  /// active tool's primary action pinned at the bottom.
+  Widget _buildCompact(ThemeData t) => LayoutBuilder(builder: (context, _) => _buildCompactBody(t));
+
+  Widget _buildCompactBody(ThemeData t) {
     final c = AppScope.of(context);
     final h = MediaQuery.sizeOf(context).height;
+    // Typing to the assistant: the keyboard takes the lower half, so keep the
+    // header, a smaller preview, the tabs and the conversation + composer.
+    final ai = _tool == EditorTool.ai;
+    // The Scaffold strips the keyboard inset from the body's MediaQuery, so
+    // read the view (the LayoutBuilder rebuilds when the body shrinks).
+    final typing = ai && View.of(context).viewInsets.bottom > 0;
+    final previewH = typing ? (h * 0.18).clamp(90.0, 200.0) : (h * 0.28).clamp(150.0, 420.0);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, 12, 0),
+          padding: const EdgeInsets.fromLTRB(Space.s1, Space.s1, Space.s3, 0),
           child: Row(
             children: [
               IconButton(tooltip: 'Back to media', onPressed: () => c.go(AppPage.library), icon: const Icon(Icons.arrow_back_rounded)),
@@ -345,13 +512,8 @@ class EditorViewState extends State<EditorView> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(widget.item.name, style: t.textTheme.titleSmall, maxLines: 1, overflow: TextOverflow.ellipsis),
-                    Text(
-                      mediaSummary(widget.item.info!),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: t.textTheme.labelSmall?.copyWith(color: t.colorScheme.onSurfaceVariant),
-                    ),
+                    Text(widget.item.name, style: t.textTheme.titleMedium, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    Text(mediaSummary(widget.item.info!), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.textTheme.bodySmall),
                   ],
                 ),
               ),
@@ -359,29 +521,30 @@ class EditorViewState extends State<EditorView> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-          child: SizedBox(height: (h * 0.32).clamp(160.0, 420.0), child: _buildPreview(t)),
+          padding: const EdgeInsets.fromLTRB(Space.s3, Space.s2, Space.s3, 0),
+          child: SizedBox(height: previewH, child: _buildPreview(t)),
         ),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 4), child: _buildTransport(t)),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: ValueListenableBuilder<Duration>(
-            valueListenable: position,
-            builder: (_, pos, _) => TrimTimeline(
-              duration: duration,
-              start: start,
-              end: end,
-              position: pos,
-              thumbnails: thumbs,
-              height: 52,
-              onStartChanged: (v) => setState(() => start = v),
-              onEndChanged: (v) => setState(() => end = v),
-              onSeek: seek,
+        if (!typing) Padding(padding: const EdgeInsets.fromLTRB(Space.s3, Space.s2, Space.s3, 0), child: _buildTransport(t)),
+        if (!typing)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(Space.s3, Space.s2, Space.s3, 0),
+            child: ValueListenableBuilder<Duration>(
+              valueListenable: position,
+              builder: (_, pos, _) => TrimTimeline(
+                duration: duration,
+                start: start,
+                end: end,
+                position: pos,
+                thumbnails: thumbs,
+                height: 52,
+                onStartChanged: (v) => setState(() => start = v),
+                onEndChanged: (v) => setState(() => end = v),
+                onSeek: seek,
+              ),
             ),
           ),
-        ),
-        Padding(padding: const EdgeInsets.fromLTRB(12, 6, 12, 0), child: _buildTrimRow(t)),
-        const Divider(height: 1),
+        // The assistant needs the room; its trims still show on the timeline handles.
+        if (!ai) Padding(padding: const EdgeInsets.fromLTRB(Space.s3, Space.s1, Space.s3, Space.s1), child: _buildTrimRow(t)),
         Expanded(child: _buildPanel(t)),
       ],
     );
@@ -390,7 +553,7 @@ class EditorViewState extends State<EditorView> {
   Widget _buildPreview(ThemeData t) {
     final aspect = srcW / srcH;
     return Container(
-      decoration: BoxDecoration(color: Colors.black, borderRadius: Radii.containerAll),
+      decoration: const BoxDecoration(color: Colors.black, borderRadius: Radii.panelAll),
       clipBehavior: Clip.antiAlias,
       child: Center(
         child: RotatedBox(
@@ -415,64 +578,84 @@ class EditorViewState extends State<EditorView> {
     );
   }
 
+  /// Floating transport pill: frame step, play (accent), time, loop, mute,
+  /// snapshot.
   Widget _buildTransport(ThemeData t) {
+    final k = AppTokens.of(context);
     return LayoutBuilder(
       builder: (context, box) {
-        final compact = box.maxWidth < 760;
-        return Row(
-          children: [
-            IconButton(tooltip: 'Previous frame (←)', onPressed: () => step(-1), icon: const Icon(Icons.skip_previous_rounded)),
-            IconButton.filled(
-              key: const ValueKey('playPause'),
-              tooltip: playing ? 'Pause (Space)' : 'Play (Space)',
-              onPressed: togglePlay,
-              icon: Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
-            ),
-            IconButton(tooltip: 'Next frame (→)', onPressed: () => step(1), icon: const Icon(Icons.skip_next_rounded)),
-            const SizedBox(width: 10),
-            Expanded(
-              child: ValueListenableBuilder<Duration>(
-                valueListenable: position,
-                builder: (_, p, _) => Text(
-                  compact ? '${formatClock(p)} / ${formatClock(duration)}' : '${formatClock(p, millis: true)} / ${formatClock(duration, millis: true)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.fade,
-                  softWrap: false,
-                  style: t.textTheme.bodyMedium?.copyWith(fontFeatures: const [FontFeature.tabularFigures()]),
+        final compact = box.maxWidth < 640;
+        final time = ValueListenableBuilder<Duration>(
+          valueListenable: position,
+          builder: (_, p, _) => Text(
+            compact ? '${formatClock(p)} / ${formatClock(duration)}' : '${formatClock(p, millis: true)} / ${formatClock(duration, millis: true)}',
+            key: const ValueKey('editorTime'),
+            maxLines: 1,
+            overflow: TextOverflow.fade,
+            softWrap: false,
+            style: (compact ? t.textTheme.bodySmall?.copyWith(color: k.textPrimary) : t.textTheme.bodyMedium)?.copyWith(fontWeight: FontWeight.w600),
+          ),
+        );
+        return Container(
+          key: const ValueKey('transportPill'),
+          padding: const EdgeInsets.symmetric(horizontal: Space.s2, vertical: Space.s1),
+          decoration: BoxDecoration(
+            color: k.raised,
+            borderRadius: Radii.pill,
+            border: k.ring(Elevation.med) ?? Border.all(color: k.border),
+            boxShadow: k.shadow(Elevation.med),
+          ),
+          child: Row(
+            mainAxisSize: compact ? MainAxisSize.max : MainAxisSize.min,
+            children: [
+              IconButton(tooltip: 'Previous frame (←)', onPressed: () => step(-1), icon: const Icon(Icons.skip_previous_rounded)),
+              PressScale(
+                child: IconButton.filled(
+                  key: const ValueKey('playPause'),
+                  tooltip: playing ? 'Pause (Space)' : 'Play (Space)',
+                  onPressed: togglePlay,
+                  style: IconButton.styleFrom(shape: const CircleBorder(), backgroundColor: k.accent, foregroundColor: k.onAccent),
+                  icon: Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded),
                 ),
               ),
-            ),
-            IconButton(
-              tooltip: loopSelection ? 'Looping the selected range' : 'Loop the selected range',
-              isSelected: loopSelection,
-              onPressed: () => setState(() => loopSelection = !loopSelection),
-              icon: const Icon(Icons.repeat_rounded),
-              selectedIcon: Icon(Icons.repeat_on_rounded, color: t.colorScheme.primary),
-            ),
-            IconButton(
-              tooltip: previewMuted ? 'Unmute preview' : 'Mute preview',
-              onPressed: () {
-                setState(() => previewMuted = !previewMuted);
-                _player.setVolume(previewMuted ? 0 : 100);
-              },
-              icon: Icon(previewMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded),
-            ),
-            const SizedBox(width: 4),
-            if (compact)
-              IconButton.filledTonal(
-                key: const ValueKey('snapshotButton'),
-                tooltip: 'Snapshot (S)',
-                onPressed: snapshot,
-                icon: const Icon(Icons.photo_camera_outlined),
-              )
-            else
-              FilledButton.tonalIcon(
-                key: const ValueKey('snapshotButton'),
-                onPressed: snapshot,
-                icon: const Icon(Icons.photo_camera_outlined, size: 18),
-                label: const Text('Snapshot (S)'),
+              IconButton(tooltip: 'Next frame (→)', onPressed: () => step(1), icon: const Icon(Icons.skip_next_rounded)),
+              const SizedBox(width: Space.s2),
+              if (compact) Expanded(child: time) else time,
+              const SizedBox(width: Space.s2),
+              IconButton(
+                tooltip: loopSelection ? 'Looping the selected range' : 'Loop the selected range',
+                isSelected: loopSelection,
+                onPressed: () => setState(() => loopSelection = !loopSelection),
+                icon: const Icon(Icons.repeat_rounded),
+                selectedIcon: Icon(Icons.repeat_on_rounded, color: k.textAccent),
               ),
-          ],
+              if (!compact)
+                IconButton(
+                  tooltip: previewMuted ? 'Unmute preview' : 'Mute preview',
+                  onPressed: () {
+                    setState(() => previewMuted = !previewMuted);
+                    _player.setVolume(previewMuted ? 0 : 100);
+                  },
+                  icon: Icon(previewMuted ? Icons.volume_off_rounded : Icons.volume_up_rounded),
+                ),
+              if (!compact)
+                Container(
+                  width: 1,
+                  height: 20,
+                  margin: const EdgeInsets.symmetric(horizontal: Space.s1),
+                  color: k.border,
+                ),
+              if (compact)
+                IconButton(key: const ValueKey('snapshotButton'), tooltip: 'Snapshot (S)', onPressed: snapshot, icon: const Icon(Icons.photo_camera_outlined))
+              else
+                TextButton.icon(
+                  key: const ValueKey('snapshotButton'),
+                  onPressed: snapshot,
+                  icon: const Icon(Icons.photo_camera_outlined, size: 18),
+                  label: const Text('Snapshot (S)'),
+                ),
+            ],
+          ),
         );
       },
     );
@@ -480,6 +663,21 @@ class EditorViewState extends State<EditorView> {
 
   Widget _buildTrimRow(ThemeData t) {
     final len = end - start;
+    final k = AppTokens.of(context);
+    final clipStyle = t.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600);
+    Widget clipLabel() => Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(text: 'Clip ', style: t.textTheme.bodySmall),
+          TextSpan(
+            text: formatClock(len, millis: true),
+            style: clipStyle?.copyWith(color: isTrimmed ? k.textAccent : k.textPrimary),
+          ),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
     return LayoutBuilder(
       builder: (context, box) {
         final compact = box.maxWidth < 760;
@@ -508,11 +706,7 @@ class EditorViewState extends State<EditorView> {
               ),
               Row(
                 children: [
-                  Text(
-                    'Clip ${formatClock(len, millis: true)}',
-                    style: t.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600, fontFeatures: const [FontFeature.tabularFigures()]),
-                  ),
-                  const Spacer(),
+                  Expanded(child: clipLabel()),
                   if (isTrimmed) TextButton.icon(onPressed: resetTrim, icon: const Icon(Icons.restart_alt_rounded, size: 18), label: const Text('Reset')),
                 ],
               ),
@@ -522,21 +716,15 @@ class EditorViewState extends State<EditorView> {
         return Row(
           children: [
             setBtn('Set in (I)', Icons.first_page_rounded, () => setIn()),
-            const SizedBox(width: 8),
+            const SizedBox(width: Space.s2),
             _TimeBox(label: 'In', value: start, onSubmitted: (d) => setIn(d)),
-            const SizedBox(width: 8),
+            const SizedBox(width: Space.s2),
             _TimeBox(label: 'Out', value: end, onSubmitted: (d) => setOut(d)),
-            const SizedBox(width: 8),
+            const SizedBox(width: Space.s2),
             setBtn('Set out (O)', Icons.last_page_rounded, () => setOut()),
-            const SizedBox(width: 8),
+            const SizedBox(width: Space.s2),
             Expanded(
-              child: Text(
-                'Clip ${formatClock(len, millis: true)}',
-                textAlign: TextAlign.right,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: t.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600, fontFeatures: const [FontFeature.tabularFigures()]),
-              ),
+              child: Align(alignment: Alignment.centerRight, child: clipLabel()),
             ),
             if (isTrimmed) IconButton(tooltip: 'Reset trim', onPressed: resetTrim, icon: const Icon(Icons.restart_alt_rounded, size: 18)),
           ],
@@ -546,41 +734,137 @@ class EditorViewState extends State<EditorView> {
   }
 
   Widget _buildPanel(ThemeData t) {
-    return DefaultTabController(
-      length: 5,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const TabBar(
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            labelPadding: EdgeInsets.symmetric(horizontal: 12),
-            tabs: [
-              Tab(icon: Icon(Icons.tune_rounded, size: 18), text: 'Adjust', iconMargin: EdgeInsets.only(bottom: 2)),
-              Tab(icon: Icon(Icons.movie_creation_outlined, size: 18), text: 'Export', iconMargin: EdgeInsets.only(bottom: 2)),
-              Tab(icon: Icon(Icons.gif_box_outlined, size: 18), text: 'GIF', iconMargin: EdgeInsets.only(bottom: 2)),
-              Tab(icon: Icon(Icons.photo_camera_outlined, size: 18), text: 'Snapshot', iconMargin: EdgeInsets.only(bottom: 2)),
-              Tab(icon: Icon(Icons.music_note_outlined, size: 18), text: 'Audio', iconMargin: EdgeInsets.only(bottom: 2)),
-            ],
-          ),
-          Expanded(
-            child: TabBarView(children: [_scroll(_adjustTab(t)), _scroll(_exportTab(t)), _scroll(_gifTab(t)), _scroll(_snapshotTab(t)), _scroll(_audioTab(t))]),
-          ),
-        ],
-      ),
+    final k = AppTokens.of(context);
+    final compact = isCompact(context);
+    final tc = toolTabs;
+    return Builder(
+      builder: (context) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(Space.s3, compact ? Space.s2 : Space.s4, Space.s3, Space.s1),
+              child: ToolTabs(
+                controller: tc,
+                tabs: [for (final tool in tools) ToolTab(icon: tool.icon, label: tool.label)],
+              ),
+            ),
+            Expanded(
+              child: TabBarView(controller: tc, children: [for (final tool in tools) tool == EditorTool.ai ? _toolBody(tool, t) : _scroll(_toolBody(tool, t))]),
+            ),
+            // The active tool's single primary action, pinned (sticky on phone).
+            AnimatedBuilder(
+              animation: tc,
+              builder: (context, _) {
+                final action = _toolAction(tools[tc.index], tc);
+                if (action == null) return const SizedBox.shrink();
+                return Container(
+                  padding: EdgeInsets.fromLTRB(Space.s4, Space.s3, Space.s4, compact ? Space.s2 : Space.s4),
+                  decoration: BoxDecoration(
+                    border: Border(top: BorderSide(color: k.border)),
+                  ),
+                  child: PressScale(child: action),
+                );
+              },
+            ),
+          ],
+        );
+      },
     );
   }
 
-  Widget _scroll(Widget child) => SingleChildScrollView(padding: const EdgeInsets.fromLTRB(18, 16, 18, 24), child: child);
+  Widget _toolBody(EditorTool tool, ThemeData t) => switch (tool) {
+    EditorTool.ai => AssistantPanel(service: assistant, editSummary: _editSummary()),
+    EditorTool.adjust => _adjustTab(t),
+    EditorTool.export => _exportTab(t),
+    EditorTool.gif => _gifTab(t),
+    EditorTool.snapshot => _snapshotTab(t),
+    EditorTool.audio => _audioTab(t),
+  };
+
+  /// The one filled (accent) action for [tool]; null when it has none.
+  Widget? _toolAction(EditorTool tool, TabController tc) {
+    final c = AppScope.of(context);
+    final blocked = validationErrors.isNotEmpty;
+    switch (tool) {
+      // The composer is the assistant's primary action.
+      case EditorTool.ai:
+        return null;
+      case EditorTool.adjust:
+        return FilledButton.icon(
+          key: const ValueKey('continueExport'),
+          onPressed: () => tc.animateTo(tools.indexOf(EditorTool.export), duration: Motion.of(context, Motion.medium)),
+          icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+          label: const Text('Continue to export'),
+        );
+      case EditorTool.export:
+        return FilledButton.icon(
+          key: const ValueKey('exportClip'),
+          onPressed: blocked
+              ? null
+              : () {
+                  final job = c.convert([widget.item], edit: exportEdit).first;
+                  _snack(job.status.isFinished ? job.message : 'Exporting ${job.outputPath.split('\\').last}', job: job);
+                },
+          icon: const Icon(Icons.movie_creation_rounded, size: 18),
+          label: Text(isTrimmed ? 'Export clip' : 'Export video'),
+        );
+      case EditorTool.gif:
+        final g = c.settings.gif;
+        return FilledButton.icon(
+          key: const ValueKey('createGif'),
+          onPressed: blocked
+              ? null
+              : () {
+                  final job = c.animated(widget.item, edit: exportEdit);
+                  _snack(job.status.isFinished ? job.message : 'Creating ${job.outputPath.split('\\').last}', job: job);
+                },
+          icon: const Icon(Icons.gif_rounded),
+          label: Text('Create ${g.format == AnimatedFormat.gif ? 'GIF' : 'WebP'}'),
+        );
+      case EditorTool.snapshot:
+        return FilledButton.icon(
+          key: const ValueKey('captureFrame'),
+          onPressed: snapshot,
+          icon: const Icon(Icons.photo_camera_rounded, size: 18),
+          label: const Text('Capture current frame'),
+        );
+      case EditorTool.audio:
+        if (!widget.item.info!.hasAudio) return null;
+        return FilledButton.icon(
+          key: const ValueKey('extractAudio'),
+          onPressed: blocked
+              ? null
+              : () {
+                  final job = c.extractAudio([widget.item], edit: exportEdit).first;
+                  _snack(job.status.isFinished ? job.message : 'Extracting audio → ${job.outputPath.split('\\').last}', job: job);
+                },
+          icon: const Icon(Icons.library_music_outlined, size: 18),
+          label: const Text('Extract audio'),
+        );
+    }
+  }
+
+  Widget _scroll(Widget child) => SingleChildScrollView(padding: const EdgeInsets.fromLTRB(Space.s5, Space.s4, Space.s5, Space.s6), child: child);
 
   Widget _errorBanner(ThemeData t) {
     final errs = validationErrors;
     if (errs.isEmpty) return const SizedBox.shrink();
+    final k = AppTokens.of(context);
     return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(color: t.colorScheme.errorContainer, borderRadius: BorderRadius.circular(8)),
-      child: Text(errs.join('\n'), style: TextStyle(color: t.colorScheme.onErrorContainer, fontSize: 12.5)),
+      margin: const EdgeInsets.only(bottom: Space.s3),
+      padding: const EdgeInsets.all(Space.s3),
+      decoration: BoxDecoration(color: k.errorMuted, borderRadius: Radii.elementAll),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.error_outline_rounded, size: 18, color: k.textError),
+          const SizedBox(width: Space.s2),
+          Expanded(
+            child: Text(errs.join('\n'), style: t.textTheme.bodySmall?.copyWith(color: k.textError)),
+          ),
+        ],
+      ),
     );
   }
 
@@ -739,7 +1023,7 @@ class EditorViewState extends State<EditorView> {
             onChanged: (v) => setState(() => edit = edit.copyWith(deinterlace: v)),
           ),
         const SizedBox(height: 8),
-        OutlinedButton.icon(
+        TextButton.icon(
           onPressed: () => setState(() {
             edit = EditSpec.empty;
             cropEnabled = false;
@@ -757,8 +1041,8 @@ class EditorViewState extends State<EditorView> {
     padding: const EdgeInsets.only(bottom: 8),
     child: Row(
       children: [
-        Icon(icon, size: 18, color: t.colorScheme.primary),
-        const SizedBox(width: 8),
+        Icon(icon, size: 18, color: AppTokens.of(context).textSecondary),
+        const SizedBox(width: Space.s2),
         Expanded(child: Text(title, style: t.textTheme.titleSmall)),
         ?trailing,
       ],
@@ -806,18 +1090,6 @@ class EditorViewState extends State<EditorView> {
           trimmed: isTrimmed,
           hasEdits: e.needsVideoFilter,
           onChanged: (o) => c.updateSettings(c.settings.copyWith(convert: o)),
-        ),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          key: const ValueKey('exportClip'),
-          onPressed: validationErrors.isNotEmpty
-              ? null
-              : () {
-                  final job = c.convert([widget.item], edit: e).first;
-                  _snack(job.status.isFinished ? job.message : 'Exporting ${job.outputPath.split('\\').last}', job: job);
-                },
-          icon: const Icon(Icons.movie_creation_rounded, size: 18),
-          label: Text(isTrimmed ? 'Export clip' : 'Export video'),
         ),
       ],
     );
@@ -917,18 +1189,6 @@ class EditorViewState extends State<EditorView> {
               style: t.textTheme.bodySmall?.copyWith(color: AppTokens.of(context).textWarning),
             ),
           ),
-        const SizedBox(height: 16),
-        FilledButton.icon(
-          key: const ValueKey('createGif'),
-          onPressed: validationErrors.isNotEmpty
-              ? null
-              : () {
-                  final job = c.animated(widget.item, edit: exportEdit);
-                  _snack(job.status.isFinished ? job.message : 'Creating ${job.outputPath.split('\\').last}', job: job);
-                },
-          icon: const Icon(Icons.gif_rounded),
-          label: Text('Create ${g.format == AnimatedFormat.gif ? 'GIF' : 'WebP'}'),
-        ),
       ],
     );
   }
@@ -936,7 +1196,6 @@ class EditorViewState extends State<EditorView> {
   // ---------------- Snapshot
   Widget _snapshotTab(ThemeData t) {
     final c = AppScope.of(context);
-    final recent = c.queue.jobs.where((j) => j.kind == JobKind.snapshot && j.inputPaths.first == widget.item.path).toList().reversed.take(8).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -956,8 +1215,6 @@ class EditorViewState extends State<EditorView> {
           value: snapshotApplyEdits,
           onChanged: (v) => setState(() => snapshotApplyEdits = v),
         ),
-        const SizedBox(height: 8),
-        FilledButton.icon(onPressed: snapshot, icon: const Icon(Icons.photo_camera_rounded, size: 18), label: const Text('Capture current frame')),
         const SizedBox(height: 6),
         Text('Shortcut: S · frame-step with ← → for the exact frame', style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
         const SizedBox(height: 20),
@@ -986,41 +1243,52 @@ class EditorViewState extends State<EditorView> {
           icon: const Icon(Icons.collections_outlined, size: 18),
           label: const Text('Export frames'),
         ),
-        if (recent.isNotEmpty) ...[
-          const SizedBox(height: 20),
-          _header(t, Icons.photo_library_outlined, 'Recent snapshots'),
-          GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            mainAxisSpacing: 8,
-            crossAxisSpacing: 8,
-            childAspectRatio: 16 / 10,
-            children: [
-              for (final j in recent)
-                Tooltip(
-                  message: j.status == JobStatus.done ? 'Open ${j.outputPath.split('\\').last}' : j.message,
-                  child: InkWell(
-                    onTap: j.status == JobStatus.done ? () => AppScope.read(context).openOutput(j.outputPath) : null,
+        // The controller does not forward queue changes: listen to the queue so
+        // new captures and their done/failed states show up immediately.
+        ListenableBuilder(listenable: c.queue, builder: (context, _) => _recentSnapshots(t, c)),
+      ],
+    );
+  }
+
+  Widget _recentSnapshots(ThemeData t, AppController c) {
+    final recent = c.queue.jobs.where((j) => j.kind == JobKind.snapshot && j.inputPaths.first == widget.item.path).toList().reversed.take(8).toList();
+    if (recent.isEmpty) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 20),
+        _header(t, Icons.photo_library_outlined, 'Recent snapshots'),
+        GridView.count(
+          crossAxisCount: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          mainAxisSpacing: 8,
+          crossAxisSpacing: 8,
+          childAspectRatio: 16 / 10,
+          children: [
+            for (final j in recent)
+              Tooltip(
+                message: j.status == JobStatus.done ? 'Open ${j.outputPath.split('\\').last}' : j.message,
+                child: InkWell(
+                  onTap: j.status == JobStatus.done ? () => AppScope.read(context).openOutput(j.outputPath) : null,
+                  borderRadius: BorderRadius.circular(6),
+                  child: ClipRRect(
                     borderRadius: BorderRadius.circular(6),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: Container(
-                        color: t.colorScheme.surfaceContainerHighest,
-                        child: j.status == JobStatus.done && File(j.outputPath).existsSync()
-                            ? Image.file(File(j.outputPath), fit: BoxFit.cover, cacheWidth: 320)
-                            : Center(
-                                child: j.status == JobStatus.failed
-                                    ? Icon(Icons.error_outline, color: t.colorScheme.error)
-                                    : const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
-                              ),
-                      ),
+                    child: Container(
+                      color: t.colorScheme.surfaceContainerHighest,
+                      child: j.status == JobStatus.done && File(j.outputPath).existsSync()
+                          ? Image.file(File(j.outputPath), fit: BoxFit.cover, cacheWidth: 320)
+                          : Center(
+                              child: j.status == JobStatus.failed
+                                  ? Icon(Icons.error_outline, color: t.colorScheme.error)
+                                  : const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                            ),
                     ),
                   ),
                 ),
-            ],
-          ),
-        ],
+              ),
+          ],
+        ),
       ],
     );
   }
@@ -1060,17 +1328,6 @@ class EditorViewState extends State<EditorView> {
                   ? null
                   : (v) => c.updateSettings(c.settings.copyWith(audioBitrateKbps: v)),
             ),
-          ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: validationErrors.isNotEmpty
-                ? null
-                : () {
-                    final job = c.extractAudio([widget.item], edit: exportEdit).first;
-                    _snack(job.status.isFinished ? job.message : 'Extracting audio → ${job.outputPath.split('\\').last}', job: job);
-                  },
-            icon: const Icon(Icons.library_music_outlined, size: 18),
-            label: const Text('Extract audio'),
           ),
         ],
       ],

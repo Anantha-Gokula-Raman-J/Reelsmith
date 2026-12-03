@@ -33,6 +33,10 @@ AndroidX Media3.
 | `file_picker`, `desktop_drop`, `window_manager` | MIT | File dialogs, drag & drop, window |
 | AndroidX Media3 (transformer, effect, exoplayer, common), AndroidX Core | Apache-2.0 | Android conversion and playback |
 | `dbus` (transitive, Linux only, never built into Windows/Android apps) | MPL-2.0 | — |
+| `flutter_secure_storage` 10.3.4 and its platform packages (`_platform_interface`, `_windows` 4.1.0; `_darwin`, `_linux`, `_web` are resolved but not built into the Windows/Android apps) | BSD-3-Clause | Stores AI API keys in Android Keystore / Windows Credential Manager |
+| `path_provider` (+ `_android`, `_windows`, `_platform_interface`, and the unused `_foundation`, `_linux`), `xdg_directories` | BSD-3-Clause (Flutter Authors) | Pulled in by `flutter_secure_storage` |
+| `jni`, `jni_flutter`, `jni_util`, `hooks`, `code_assets`, `record_use`, `package_config`, `pub_semver`, `logging`, `objective_c` | BSD-3-Clause (Dart project authors) | Transitive: Dart native-assets/JNI plumbing used by the plugins above |
+| `yaml` | MIT (Dart project authors) | Transitive build-time dependency |
 
 Dependency licenses are checked by `dart run tool/check_licenses.dart`.
 "Licenses" in Settings → About lists every Flutter package with its license text.
@@ -43,3 +47,15 @@ The UI's design tokens follow the Neutral theme of Astryx
 (https://github.com/meta/astryx), MIT License, Copyright (c) Meta Platforms, Inc.
 and affiliates. Only token values and design rules were adapted; no Astryx code or
 fonts are included.
+
+## AI providers (external services)
+
+The optional AI chat editing assistant can talk to a service the user chooses
+and configures with their own API key: OpenAI, Anthropic, Google Gemini,
+OpenRouter, any OpenAI-compatible server (for example Groq, Mistral, DeepSeek
+or a local Ollama), or no service at all (on-device mode, the default). These
+are independent third-party services under their own terms and privacy
+policies; Reelsmith ships no keys, bundles no models, and is not affiliated
+with them. Only text about the clip is sent, never the video or file names
+(see the README, "AI chat editing"). API keys are stored in the OS secure
+store (Android Keystore / Windows Credential Manager).

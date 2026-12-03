@@ -40,7 +40,18 @@ class AndroidPreviewPlayer implements PreviewPlayer {
   bool _disposed = false;
 
   Future<void> _create(Stream<Object?> events) async {
-    final r = await _channel.invokeMapMethod<String, Object?>('create');
+    final Map<String, Object?>? r;
+    try {
+      r = await _channel.invokeMapMethod<String, Object?>('create');
+    } on Exception catch (e) {
+      // No native player (e.g. decoder/texture failure): report it once on
+      // errorStream and turn every later call into a no-op instead of
+      // rethrowing from each command (unhandled async errors in the pages).
+      final msg = e is PlatformException ? (e.message ?? e.code) : '$e';
+      _lastError = msg;
+      _errors.add(msg);
+      return;
+    }
     _id = (r?['id'] as num?)?.toInt();
     _textureId.value = (r?['textureId'] as num?)?.toInt();
     _sub = events.listen((e) {
@@ -178,7 +189,11 @@ class AndroidPreviewPlayer implements PreviewPlayer {
   @override
   Future<void> dispose() async {
     if (_disposed) return;
-    await _call('dispose');
+    try {
+      await _call('dispose');
+    } on PlatformException {
+      // Native player already gone: still release the Dart side below.
+    }
     _disposed = true;
     await _sub?.cancel();
     await _pos.close();

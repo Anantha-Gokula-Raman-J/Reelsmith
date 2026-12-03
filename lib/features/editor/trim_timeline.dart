@@ -161,7 +161,9 @@ class _TrimTimelineState extends State<TrimTimeline> {
                       bottom: 0,
                       child: IgnorePointer(
                         child: Container(
+                          key: const ValueKey('trimSelection'),
                           decoration: BoxDecoration(
+                            color: accent.withValues(alpha: .14),
                             border: Border.symmetric(horizontal: BorderSide(color: accent, width: 3)),
                           ),
                         ),

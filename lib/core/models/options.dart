@@ -117,7 +117,7 @@ class ConvertOptions {
   final VideoCodec codec;
   final EncoderBackend backend;
   final QualityMode quality;
-  final int customQuality; // CRF (CPU) or CQ (GPU), 0..51
+  final int customQuality; // CRF (CPU) or CQ (GPU), 0..51 (0..63 for AV1/VP9)
   final double targetSizeMb;
   final AudioMode audio;
   final int audioBitrateKbps;
@@ -189,7 +189,8 @@ class ConvertOptions {
       codec: _enumByName(VideoCodec.values, j['codec'], d.codec),
       backend: _enumByName(EncoderBackend.values, j['backend'], d.backend),
       quality: _enumByName(QualityMode.values, j['quality'], d.quality),
-      customQuality: ((j['customQuality'] as num?)?.toInt() ?? d.customQuality).clamp(0, 51),
+      // 0..63 covers AV1/VP9; the builder clamps per codec (qualityValue).
+      customQuality: ((j['customQuality'] as num?)?.toInt() ?? d.customQuality).clamp(0, 63),
       targetSizeMb: ((j['targetSizeMb'] as num?)?.toDouble() ?? d.targetSizeMb).clamp(0.5, 100000),
       audio: _enumByName(AudioMode.values, j['audio'], d.audio),
       audioBitrateKbps: ((j['audioBitrateKbps'] as num?)?.toInt() ?? d.audioBitrateKbps).clamp(32, 512),

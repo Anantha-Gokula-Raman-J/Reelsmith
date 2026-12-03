@@ -1,7 +1,9 @@
 /// Non-destructive edit description applied when exporting a clip.
 ///
 /// Order of the filter graph (see `CommandBuilder.videoFilters`):
-///   deinterlace -> crop -> rotate/flip -> scale -> fps -> speed
+///   deinterlace -> crop -> flip -> rotate -> scale -> fps -> speed
+/// (flip before rotate, like the editor preview `RotatedBox(Transform.flip)`
+/// and the Android engine).
 /// Crop coordinates are always in *source* pixel space (before rotation),
 /// which is what the editor overlay shows.
 library;

@@ -23,6 +23,7 @@ output, planning output paths, scheduling jobs, persisting settings.
 | `Job`, `JobKind`, `JobStatus` | lib/core/jobs/job.dart:29, :3, :15 | Unit of queued work |
 | `QueueStats` | lib/core/jobs/job_queue.dart:13 | Totals + weighted overall % |
 | `AppSettings` | lib/core/settings/app_settings.dart:10 | Persisted preferences |
+| `AiClipState`, `AiEditorHost`, `AiToolRegistry`, `AssistantService`, `ChatTransport` | lib/core/ai/{editor_host:14,:143, tools:125, assistant_service:34, transport:99}.dart | AI assistant contract (specs/core/ai.md) |
 
 ## Submodules
 | Spec | Files | Summary |
@@ -32,6 +33,7 @@ output, planning output paths, scheduling jobs, persisting settings.
 | [process.md](../process.md) | ffmpeg/ffmpeg_runner.dart, progress_parser.dart, toolchain.dart, thumbnails.dart | Executor, progress parsing, toolchain, thumbnails (Windows) |
 | [jobs.md](../jobs.md) | jobs/*.dart | Job creation with safe output paths/roots; queue scheduling, fallback, cleanup |
 | [models.md](../models.md) | models/*.dart | Data models (incl. `MediaInfo.fromAndroid`) and validation |
+| [ai.md](../ai.md) | ai/*.dart | AI assistant: providers, privacy guard, transports, tools, planner, service, secret store |
 | [settings-util.md](../settings-util.md) | settings/app_settings.dart, util/*.dart | Settings JSON, platform-aware path helpers, time format |
 
 ## Cross-module flows
@@ -39,6 +41,7 @@ output, planning output paths, scheduling jobs, persisting settings.
 - Windows start: `_mainWindows` (app) `-> AppController.init -> FfmpegEngine.create -> FfmpegToolchain.locate/verify/probeHardware -> AppController.attachEngine -> JobFactory.configure`
 - Android start: `_mainAndroid` (app) `-> AppController.init -> AndroidEngine.create` (platform) `-> AppController.attachEngine -> JobFactory.configure (AndroidTaskBuilder, OutputRoots)`
 - Library add: `AppController.addPaths -> scanVideoFolder | isContentUri -> AppController._probe -> MediaEngine.probe -> MediaInfo.parse | MediaInfo.fromAndroid`; then `MediaEngine.thumbnail`
+- AI turn: `AssistantPanel` (features) `-> AssistantService.send -> ChatTransport.complete (OpenAiCompatibleTransport | AnthropicTransport | OfflinePlanner) -> AiToolRegistry.validate -> AiToolExecutor.run -> AiEditorHost (editor) -> EditSpec / AppController -> JobQueue` (specs/core/ai.md)
 
 ## Calls into other modules
 None. `core` is called by `app`, `features` and `platform`.

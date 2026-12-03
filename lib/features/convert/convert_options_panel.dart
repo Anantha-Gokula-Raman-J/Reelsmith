@@ -28,8 +28,8 @@ class ConvertOptionsPanel extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text('Quality', style: t.textTheme.labelMedium?.copyWith(color: t.colorScheme.onSurfaceVariant)),
-        const SizedBox(height: 6),
+        const SectionLabel('Quality'),
+        const SizedBox(height: Space.s2),
         for (final q in QualityMode.values.where(caps.qualities.contains))
           _QualityTile(
             mode: q,
@@ -238,15 +238,14 @@ class _QualityTile extends StatelessWidget {
       QualityMode.custom => Icons.tune_rounded,
       QualityMode.targetSize => Icons.straighten_rounded,
     };
+    final k = AppTokens.of(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.only(bottom: 6),
       child: Material(
-        color: selected ? AppTokens.of(context).infoMuted.withValues(alpha: .22) : Colors.transparent,
+        color: selected ? k.accentTint.withValues(alpha: k.dark ? .55 : .45) : k.card,
         shape: RoundedRectangleBorder(
           borderRadius: Radii.elementAll,
-          side: selected
-              ? BorderSide(color: AppTokens.of(context).focusRing.withValues(alpha: .7), width: 1.5)
-              : BorderSide(color: AppTokens.of(context).border),
+          side: selected ? BorderSide(color: k.focusRing, width: 1.5) : BorderSide(color: k.border),
         ),
         child: InkWell(
           borderRadius: Radii.elementAll,
@@ -257,7 +256,7 @@ class _QualityTile extends StatelessWidget {
               opacity: enabled ? 1 : 0.45,
               child: Row(
                 children: [
-                  Icon(icon, size: 18, color: selected ? t.colorScheme.primary : t.colorScheme.onSurfaceVariant),
+                  Icon(icon, size: 18, color: selected ? k.textAccent : k.textSecondary),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Column(
@@ -266,16 +265,16 @@ class _QualityTile extends StatelessWidget {
                         Row(
                           children: [
                             Flexible(
-                              child: Text(mode.label, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                              child: Text(mode.label, style: t.textTheme.titleSmall?.copyWith(fontSize: t.textTheme.bodyMedium?.fontSize)),
                             ),
-                            if (mode == QualityMode.visuallyLossless) ...[const SizedBox(width: 6), const StatusChip(label: 'Recommended', tone: Tone.info)],
+                            if (mode == QualityMode.visuallyLossless) ...[const SizedBox(width: 6), const StatusChip(label: 'Recommended', tone: Tone.accent)],
                           ],
                         ),
                         Text(disabledReason ?? mode.hint, style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
                       ],
                     ),
                   ),
-                  if (selected) Icon(Icons.check_rounded, size: 18, color: t.colorScheme.primary),
+                  if (selected) Icon(Icons.check_circle_rounded, size: 18, color: k.accent),
                 ],
               ),
             ),
@@ -307,7 +306,8 @@ class _Toggle extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(label, style: const TextStyle(fontSize: 13)),
+                  Text(label, style: t.textTheme.bodyMedium),
+
                   if (help != null) Text(help!, style: t.textTheme.bodySmall?.copyWith(color: t.colorScheme.onSurfaceVariant)),
                 ],
               ),

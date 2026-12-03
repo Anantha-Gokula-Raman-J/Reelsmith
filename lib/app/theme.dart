@@ -5,19 +5,18 @@ import 'package:flutter/material.dart';
 
 import '../ui/tokens.dart';
 
-/// Brand identity. The UI itself follows the Astryx *Neutral* design system
-/// (`lib/ui/tokens.dart`): monochrome accent, quiet surfaces. The ember
-/// gradient is reserved for the app mark.
+/// Brand identity. The UI accent ([AppTokens.accent]) is derived from the
+/// ember stop of this gradient; the full gradient is reserved for the app mark.
 class Brand {
   static const name = 'Reelsmith';
   static const tagline = 'Compress, convert, trim, play & capture — without losing quality';
-  static const ember = Color(0xFFFF6A3D);
+  static const ember = Ember.e500;
   static const magenta = Color(0xFFE5337A);
   static const gradient = LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [ember, magenta]);
 }
 
-/// System font chain from Astryx Neutral (Figtree is not bundled: the app
-/// only ships MIT / Apache / BSD assets): Segoe UI on Windows, Roboto on Android.
+/// System font chain (Figtree is not bundled: the app only ships
+/// MIT / Apache / BSD assets): Segoe UI on Windows, Roboto on Android.
 const _fontFallback = ['Segoe UI', 'Roboto', 'Helvetica', 'Arial'];
 
 /// Pinned per platform so every widget (including icon buttons' labels)
@@ -25,21 +24,25 @@ const _fontFallback = ['Segoe UI', 'Roboto', 'Helvetica', 'Arial'];
 final String? _fontFamily = Platform.isWindows ? 'Segoe UI' : (Platform.isAndroid ? 'Roboto' : null);
 const monoFont = TextStyle(fontFamily: 'Cascadia Mono', fontFamilyFallback: ['Consolas', 'monospace'], fontSize: 12, height: 1.45);
 
-/// Builds the Material theme from Astryx tokens. [touch] selects the touch
-/// type scale (base 16 px, ratio 1.1736) used at phone widths; desktop uses
-/// base 14 px, ratio 1.2.
+/// Tabular figures for every text role: timecodes, sizes and percentages
+/// never jitter while they change.
+const tabular = [FontFeature.tabularFigures()];
+
+/// Builds the Material theme from the tokens. [touch] selects the touch type
+/// scale (base 16 px, ratio 1.1736, page titles 26 px) used at phone widths;
+/// desktop uses base 14 px, ratio 1.2, page titles 30 px.
 ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
   final k = brightness == Brightness.dark ? AppTokens.darkTokens : AppTokens.light;
   final base = touch ? 16.0 : 14.0;
   final ratio = touch ? 1.1736 : 1.2;
-  double step(int n) => (base * math.pow(ratio, n)).roundToDouble();
+  double step(int n) => (base * math.pow(ratio, n) * 2).roundToDouble() / 2;
 
   final scheme = ColorScheme(
     brightness: brightness,
     primary: k.accent,
     onPrimary: k.onAccent,
-    primaryContainer: k.accentMuted,
-    onPrimaryContainer: k.textPrimary,
+    primaryContainer: k.accentTint,
+    onPrimaryContainer: k.textAccent,
     secondary: k.textSecondary,
     onSecondary: k.surface,
     secondaryContainer: k.accentMuted,
@@ -58,15 +61,15 @@ ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
     surfaceContainerLowest: k.card,
     surfaceContainerLow: k.muted,
     surfaceContainer: k.card,
-    surfaceContainerHigh: k.dark ? Neutral.n20 : Neutral.n95,
+    surfaceContainerHigh: k.dark ? Neutral.n20 : Neutral.n93,
     surfaceContainerHighest: k.dark ? Neutral.n25 : Neutral.n90,
     outline: k.borderEmphasized,
-    outlineVariant: k.dark ? Neutral.n25 : Neutral.n90,
+    outlineVariant: k.dark ? Neutral.n20 : Neutral.n90,
     shadow: Colors.black,
     scrim: k.overlay,
     inverseSurface: k.inverted,
     onInverseSurface: k.dark ? Neutral.n5 : Neutral.n100,
-    inversePrimary: k.dark ? Neutral.n10 : Neutral.n95,
+    inversePrimary: k.dark ? Ember.e600 : Ember.e400,
     surfaceTint: Colors.transparent,
   );
 
@@ -78,14 +81,16 @@ ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
     letterSpacing: spacing,
     color: color ?? k.textPrimary,
     fontFamilyFallback: _fontFallback,
+    fontFeatures: tabular,
   );
   final textTheme = TextTheme(
-    displaySmall: ts(step(5), FontWeight.w700, height: 1.15, spacing: -0.6),
-    headlineLarge: ts(step(5), FontWeight.w700, height: 1.15, spacing: -0.6),
-    headlineMedium: ts(step(4), FontWeight.w700, height: 1.2, spacing: -0.4),
-    headlineSmall: ts(step(3), FontWeight.w700, height: 1.2, spacing: -0.3),
+    displaySmall: ts(touch ? 32 : 36, FontWeight.w700, height: 1.1, spacing: -0.8),
+    // Page titles: larger and tighter (desktop 30 / phone 26).
+    headlineLarge: ts(touch ? 26 : 30, FontWeight.w700, height: 1.15, spacing: -0.5),
+    headlineMedium: ts(touch ? 22 : 24, FontWeight.w700, height: 1.2, spacing: -0.4),
+    headlineSmall: ts(touch ? 20 : 20, FontWeight.w700, height: 1.25, spacing: -0.3),
     titleLarge: ts(step(2), FontWeight.w600, height: 1.25, spacing: -0.2),
-    titleMedium: ts(step(1), FontWeight.w600, height: 1.3),
+    titleMedium: ts(step(1), FontWeight.w600, height: 1.3, spacing: -0.1),
     titleSmall: ts(base, FontWeight.w600, height: 1.35),
     bodyLarge: ts(base + 1, FontWeight.w400, height: 1.5),
     bodyMedium: ts(base, FontWeight.w400, height: 1.45),
@@ -147,7 +152,7 @@ ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
     inputDecorationTheme: InputDecorationTheme(
       isDense: true,
       filled: true,
-      fillColor: k.dark ? Neutral.n10 : Neutral.n100,
+      fillColor: k.dark ? Neutral.n8 : Neutral.n100,
       hoverColor: k.overlayHover,
       contentPadding: EdgeInsets.symmetric(horizontal: Space.s3, vertical: touch ? 13 : 10),
       hintStyle: textTheme.bodyMedium?.copyWith(color: k.textDisabled),
@@ -176,28 +181,36 @@ ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
     ),
     dropdownMenuTheme: DropdownMenuThemeData(
       menuStyle: MenuStyle(
-        backgroundColor: WidgetStatePropertyAll(k.surface),
+        backgroundColor: WidgetStatePropertyAll(k.raised),
         shape: const WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: Radii.containerAll)),
-        elevation: const WidgetStatePropertyAll(6),
+        elevation: const WidgetStatePropertyAll(8),
       ),
     ),
     menuTheme: MenuThemeData(
       style: MenuStyle(
-        backgroundColor: WidgetStatePropertyAll(k.surface),
+        backgroundColor: WidgetStatePropertyAll(k.raised),
         shape: WidgetStatePropertyAll(
           RoundedRectangleBorder(
             borderRadius: Radii.containerAll,
             side: BorderSide(color: k.border),
           ),
         ),
-        elevation: const WidgetStatePropertyAll(6),
+        elevation: const WidgetStatePropertyAll(8),
+        shadowColor: WidgetStatePropertyAll(Colors.black.withValues(alpha: k.dark ? .6 : .25)),
         padding: const WidgetStatePropertyAll(EdgeInsets.all(Space.s1)),
       ),
     ),
+    menuButtonTheme: MenuButtonThemeData(
+      style: MenuItemButton.styleFrom(
+        shape: elementShape,
+        textStyle: textTheme.bodyMedium,
+        minimumSize: Size(0, controlH),
+      ).copyWith(overlayColor: hoverOverlay),
+    ),
     popupMenuTheme: PopupMenuThemeData(
-      color: k.surface,
-      elevation: 6,
-      shadowColor: Colors.black.withValues(alpha: .3),
+      color: k.raised,
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: k.dark ? .6 : .25),
       shape: RoundedRectangleBorder(
         borderRadius: Radii.containerAll,
         side: BorderSide(color: k.border),
@@ -210,7 +223,7 @@ ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
           FilledButton.styleFrom(
             backgroundColor: k.accent,
             foregroundColor: k.onAccent,
-            disabledBackgroundColor: k.accentMuted.withValues(alpha: .6),
+            disabledBackgroundColor: k.accentMuted.withValues(alpha: k.dark ? .7 : .8),
             disabledForegroundColor: k.textDisabled,
             minimumSize: Size(0, controlH),
             padding: const EdgeInsets.symmetric(horizontal: Space.s4),
@@ -266,12 +279,12 @@ ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
     ),
     chipTheme: ChipThemeData(
       backgroundColor: k.muted,
-      selectedColor: k.accent,
-      secondarySelectedColor: k.accent,
-      checkmarkColor: k.onAccent,
+      selectedColor: k.accentTint,
+      secondarySelectedColor: k.accentTint,
+      checkmarkColor: k.textAccent,
       labelStyle: textTheme.labelMedium,
-      secondaryLabelStyle: textTheme.labelMedium?.copyWith(color: k.onAccent),
-      side: BorderSide(color: k.border),
+      secondaryLabelStyle: textTheme.labelMedium?.copyWith(color: k.textAccent),
+      side: WidgetStateBorderSide.resolveWith((s) => s.contains(WidgetState.selected) ? BorderSide(color: k.accent, width: 1.2) : BorderSide(color: k.border)),
       shape: const RoundedRectangleBorder(borderRadius: Radii.pill),
       padding: const EdgeInsets.symmetric(horizontal: Space.s2),
     ),
@@ -291,7 +304,7 @@ ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
       activeTrackColor: k.accent,
       inactiveTrackColor: k.accentMuted,
       thumbColor: k.accent,
-      overlayColor: k.overlayHover,
+      overlayColor: k.accent.withValues(alpha: .12),
       trackHeight: 4,
       showValueIndicator: ShowValueIndicator.onDrag,
       valueIndicatorColor: k.inverted,
@@ -305,23 +318,27 @@ ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
     ),
     navigationRailTheme: NavigationRailThemeData(
       backgroundColor: Colors.transparent,
-      indicatorColor: k.overlayPressed,
+      indicatorColor: k.accentTint,
       indicatorShape: elementShape,
-      selectedIconTheme: IconThemeData(color: k.textPrimary),
+      selectedIconTheme: IconThemeData(color: k.textAccent),
       unselectedIconTheme: IconThemeData(color: k.textSecondary),
     ),
     navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: k.surface,
+      backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
-      indicatorColor: k.accentMuted.withValues(alpha: k.dark ? 1 : .7),
+      shadowColor: Colors.transparent,
+      indicatorColor: k.accentTint,
       indicatorShape: const RoundedRectangleBorder(borderRadius: Radii.pill),
       elevation: 0,
-      height: 68,
-      iconTheme: WidgetStateProperty.resolveWith((s) => IconThemeData(color: s.contains(WidgetState.selected) ? k.textPrimary : k.textSecondary, size: 22)),
+      height: 64,
+      overlayColor: hoverOverlay,
+      iconTheme: WidgetStateProperty.resolveWith((s) => IconThemeData(color: s.contains(WidgetState.selected) ? k.textAccent : k.textSecondary, size: 22)),
       labelTextStyle: WidgetStateProperty.resolveWith(
-        (s) => textTheme.labelMedium!.copyWith(
+        (s) => textTheme.labelSmall!.copyWith(
+          fontSize: textTheme.labelMedium!.fontSize! - 1,
           color: s.contains(WidgetState.selected) ? k.textPrimary : k.textSecondary,
-          fontWeight: s.contains(WidgetState.selected) ? FontWeight.w600 : FontWeight.w500,
+          fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
+          letterSpacing: 0,
         ),
       ),
     ),
@@ -337,21 +354,21 @@ ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
       width: touch ? null : 460,
       backgroundColor: k.inverted,
       contentTextStyle: textTheme.bodyMedium?.copyWith(color: scheme.onInverseSurface),
-      actionTextColor: scheme.onInverseSurface,
+      actionTextColor: k.dark ? Ember.e600 : Ember.e300,
       shape: const RoundedRectangleBorder(borderRadius: Radii.containerAll),
       elevation: 6,
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: k.surface,
+      backgroundColor: k.raised,
       surfaceTintColor: Colors.transparent,
       shape: const RoundedRectangleBorder(borderRadius: Radii.pageAll),
       titleTextStyle: textTheme.titleLarge,
       contentTextStyle: textTheme.bodyMedium?.copyWith(color: k.textSecondary),
     ),
     bottomSheetTheme: BottomSheetThemeData(
-      backgroundColor: k.surface,
+      backgroundColor: k.raised,
       surfaceTintColor: Colors.transparent,
-      modalBackgroundColor: k.surface,
+      modalBackgroundColor: k.raised,
       showDragHandle: true,
       dragHandleColor: k.borderEmphasized,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(Radii.page))),
@@ -367,11 +384,13 @@ ThemeData buildTheme(Brightness brightness, {bool touch = false}) {
     tabBarTheme: TabBarThemeData(
       labelColor: k.textPrimary,
       unselectedLabelColor: k.textSecondary,
-      labelStyle: textTheme.labelLarge,
-      unselectedLabelStyle: textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w500),
+      labelStyle: textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w600),
+      unselectedLabelStyle: textTheme.labelMedium,
       indicatorColor: k.accent,
-      dividerColor: k.border,
+      dividerColor: Colors.transparent,
+      dividerHeight: 0,
       overlayColor: hoverOverlay,
+      splashFactory: NoSplash.splashFactory,
     ),
     scrollbarTheme: ScrollbarThemeData(
       thumbColor: WidgetStatePropertyAll(k.textSecondary.withValues(alpha: .35)),

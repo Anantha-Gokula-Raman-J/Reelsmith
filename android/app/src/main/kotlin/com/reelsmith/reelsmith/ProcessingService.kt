@@ -9,33 +9,65 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 
 /**
  * Foreground service that keeps the process alive while jobs run, so long
  * encodes continue when the user leaves the app. Shows overall progress.
- * Started by [ReelsmithEngine.run], stopped when the last job finishes.
+ * Started by [ReelsmithEngine.run], stopped [STOP_DELAY_MS] after the last job
+ * finishes unless another job starts in between.
  */
 class ProcessingService : Service() {
     companion object {
         private const val CHANNEL = "processing"
         private const val ID = 4401
+        /** Grace period before stopping: the queue sends the next job's `run`
+         *  right after one finishes, so stopping at once would restart the
+         *  service from the background (ForegroundServiceStartNotAllowed on
+         *  Android 12+) and could stop it before startForeground ran. */
+        private const val STOP_DELAY_MS = 3000L
+        private val lock = Any()
+        private val handler = Handler(Looper.getMainLooper())
         @Volatile private var running = false
+        private var generation = 0
         private var lastUpdate = 0L
 
         fun start(context: Context) {
-            if (running) return
-            running = true
+            synchronized(lock) {
+                generation++ // cancels a pending debounced stop
+                if (running) return
+                running = true
+            }
             // startForegroundService is API 26+; ContextCompat uses startService below that.
-            runCatching { androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, ProcessingService::class.java)) }
+            try {
+                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, ProcessingService::class.java))
+            } catch (t: Throwable) {
+                // Not allowed (e.g. started from the background): let the next job try again.
+                android.util.Log.w("Reelsmith", "foreground service start failed", t)
+                synchronized(lock) { running = false }
+            }
         }
 
         fun stop(context: Context) {
-            if (!running) return
-            running = false
-            context.stopService(Intent(context, ProcessingService::class.java))
+            val app = context.applicationContext
+            val gen = synchronized(lock) {
+                if (!running) return
+                generation
+            }
+            handler.postDelayed({
+                try {
+                    val stopNow = synchronized(lock) {
+                        if (generation != gen || !running) false else { running = false; true }
+                    }
+                    if (stopNow) app.stopService(Intent(app, ProcessingService::class.java))
+                } catch (t: Throwable) {
+                    android.util.Log.w("Reelsmith", "foreground service stop failed", t) // rule 8
+                }
+            }, STOP_DELAY_MS)
         }
 
         fun update(context: Context, fractions: List<Double>, title: String) {

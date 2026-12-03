@@ -224,10 +224,12 @@ class AndroidMediaExecutor implements MediaExecutor {
       final msg = e['message'];
       if (msg is String && msg.isNotEmpty) onLog?.call(msg);
     });
-    var cancelled = false;
+    var cancelled = false, finished = false;
     cancel?.whenCancelled.then((_) {
+      if (finished) return; // late cancel of a finished job: nothing to stop
       cancelled = true;
-      _channel.invokeMethod('cancel', {'id': id});
+      // A failing native cancel must not become an unhandled async error.
+      _channel.invokeMethod<void>('cancel', {'id': id}).catchError((_) {});
     });
     try {
       final r = await _channel.invokeMapMethod<Object?, Object?>('run', {'id': id, 'task': task});
@@ -241,6 +243,7 @@ class AndroidMediaExecutor implements MediaExecutor {
       onLog?.call(msg);
       return RunResult(exitCode: 1, stderrTail: 'Error: $msg', cancelled: cancelled);
     } finally {
+      finished = true;
       await sub.cancel();
     }
   }

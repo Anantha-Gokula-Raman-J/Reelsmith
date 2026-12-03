@@ -343,6 +343,57 @@ void main() {
       expect(re.task, containsPair('videoMime', 'video/hevc'));
       expect(re.task, containsPair('forceAudioTrack', true));
     });
+
+    test('audit #10: fast merge refuses audio mismatches (silent pad track would not match)', () {
+      final silent = androidMedia(audio: const []);
+      final opus = androidMedia(
+        audio: [
+          {'mime': 'audio/opus', 'channels': 2, 'sampleRate': 48000},
+        ],
+      );
+      final mono441 = androidMedia(
+        audio: [
+          {'mime': 'audio/mp4a-latm', 'channels': 1, 'sampleRate': 44100},
+        ],
+      );
+      for (final other in [silent, opus, mono441]) {
+        expect(
+          () => b.mergeCopy(inputs: [m, other], listFile: 'l', output: '/m/o.mp4'),
+          throwsA(isA<CommandException>().having((e) => e.message, 'message', contains('Re-encode'))),
+        );
+      }
+      expect(b.mergeCopy(inputs: [silent, silent], listFile: 'l', output: '/m/o.mp4').task, isNotNull);
+      // Re-encode merge still accepts the mix.
+      expect(b.mergeReencode(inputs: [m, silent], options: const ConvertOptions(), output: '/m/o.mp4').task, isNotNull);
+    });
+
+    test('audit #9: GIF frame budget rejects oversized clips with a readable message', () {
+      final long = androidMedia(video: {'mime': 'video/avc', 'width': 1920, 'height': 1080, 'fps': 30, 'rotation': 0}, durationMs: 120000);
+      // 640 px × 360 × 4 B × 15 fps × 30 s ≈ 415 MB: allowed (frames spill to the cache folder).
+      final ok = b.animated(
+        media: long,
+        gif: const GifOptions(fps: 15, width: 640),
+        output: '/p/a.gif',
+        edit: const EditSpec(trim: TrimRange(Duration.zero, Duration(seconds: 30))),
+      );
+      expect(ok.task, isNotNull);
+      expect(
+        AndroidTaskBuilder.gifWorkingBytes(long, const GifOptions(fps: 15, width: 640), const EditSpec(trim: TrimRange(Duration.zero, Duration(seconds: 30)))),
+        640 * 360 * 4 * 450,
+      );
+      // Source width (1080p), 120 s at 15 fps ≈ 14.9 GB of frames: refused up front.
+      expect(
+        () => b.animated(media: long, gif: const GifOptions(fps: 15, width: 0), output: '/p/a.gif'),
+        throwsA(isA<CommandException>().having((e) => e.message, 'message', allOf(contains('Trim'), contains('smaller width')))),
+      );
+      // Crop + rotation shrink the estimate (output size, not source size).
+      final cropped = AndroidTaskBuilder.gifWorkingBytes(
+        long,
+        const GifOptions(fps: 10, width: 0),
+        const EditSpec(crop: CropRect(x: 0, y: 0, width: 400, height: 200), rotation: 90, trim: TrimRange(Duration.zero, Duration(seconds: 1))),
+      );
+      expect(cropped, 200 * 400 * 4 * 10);
+    });
   });
 
   group('JobFactory with fixed output roots (Android)', () {

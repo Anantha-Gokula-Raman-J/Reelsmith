@@ -26,11 +26,7 @@ class QueuePage extends StatelessWidget {
             icon: Icons.motion_photos_on_outlined,
             title: 'Queue is empty',
             message: 'Conversions, GIFs, snapshots and exports appear here with live progress.',
-            action: FilledButton.tonalIcon(
-              onPressed: () => c.go(AppPage.library),
-              icon: const Icon(Icons.video_library_outlined),
-              label: const Text('Go to Media'),
-            ),
+            action: FilledButton.icon(onPressed: () => c.go(AppPage.library), icon: const Icon(Icons.video_library_outlined), label: const Text('Go to Media')),
           );
         }
         final s = q.stats;
@@ -42,12 +38,14 @@ class QueuePage extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 16, 12),
+              padding: isCompact(context)
+                  ? const EdgeInsets.fromLTRB(Space.s5, Space.s4, Space.s2, Space.s3)
+                  : const EdgeInsets.fromLTRB(Space.s8, Space.s6, Space.s6, Space.s4),
               child: isCompact(context)
-                  ? Row(
-                      children: [
-                        Text('Queue', style: t.textTheme.headlineSmall),
-                        const Spacer(),
+                  ? PageHeader(
+                      title: 'Queue',
+                      subtitle: '${s.finished} of ${s.total} finished',
+                      actions: [
                         IconButton(
                           tooltip: q.paused ? 'Resume' : 'Pause',
                           onPressed: s.isBusy ? () => q.setPaused(!q.paused) : null,
@@ -66,12 +64,12 @@ class QueuePage extends StatelessWidget {
                         ),
                       ],
                     )
-                  : Row(
-                      children: [
-                        Text('Queue', style: t.textTheme.headlineSmall),
-                        const Spacer(),
+                  : PageHeader(
+                      title: 'Queue',
+                      subtitle: s.isBusy ? '${s.running} running · ${s.total - s.finished} left' : 'All jobs finished',
+                      actions: [
                         _ConcurrencyPicker(controller: c),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: Space.s2),
                         OutlinedButton.icon(
                           onPressed: s.isBusy ? () => q.setPaused(!q.paused) : null,
                           icon: Icon(q.paused ? Icons.play_arrow_rounded : Icons.pause_rounded, size: 18),
@@ -93,19 +91,16 @@ class QueuePage extends StatelessWidget {
                     ),
             ),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
+              padding: EdgeInsets.symmetric(horizontal: isCompact(context) ? Space.s4 : Space.s8),
               child: SectionCard(
+                padding: const EdgeInsets.all(Space.s5),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        Text(
-                          pct(s.overall),
-                          key: const ValueKey('overallPercent'),
-                          style: t.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w700, fontFeatures: const [FontFeature.tabularFigures()]),
-                        ),
+                        Text(pct(s.overall), key: const ValueKey('overallPercent'), style: t.textTheme.displaySmall),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Padding(
@@ -124,7 +119,7 @@ class QueuePage extends StatelessWidget {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: Space.s3),
                     PercentBar(value: s.overall, height: 8),
                   ],
                 ),
@@ -133,7 +128,7 @@ class QueuePage extends StatelessWidget {
             const SizedBox(height: 8),
             Expanded(
               child: ListView.separated(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                padding: EdgeInsets.fromLTRB(isCompact(context) ? Space.s4 : Space.s8, Space.s3, isCompact(context) ? Space.s4 : Space.s8, Space.s6),
                 itemCount: jobs.length,
                 separatorBuilder: (_, _) => const SizedBox(height: 8),
                 itemBuilder: (context, i) => JobTile(job: jobs[i]),
@@ -202,23 +197,22 @@ class JobTile extends StatelessWidget {
           children: [
             Row(
               children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(color: t.colorScheme.primary.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(8)),
-                  child: Icon(_icon, size: 20, color: t.colorScheme.primary),
+                IconDisc(
+                  icon: _icon,
+                  size: 40,
+                  tone: switch (job.status) {
+                    JobStatus.done => Tone.success,
+                    JobStatus.failed => Tone.error,
+                    JobStatus.running => Tone.accent,
+                    _ => Tone.neutral,
+                  },
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: Space.s3),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        job.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
+                      Text(job.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.textTheme.titleSmall),
                       const SizedBox(height: 2),
                       Text(
                         details.join('  ·  '),
@@ -260,7 +254,8 @@ class JobTile extends StatelessWidget {
             ],
             if (job.status == JobStatus.failed || job.status == JobStatus.skipped)
               Padding(
-                padding: const EdgeInsets.only(top: 8, left: 48),
+                padding: const EdgeInsets.only(top: Space.s2, left: 52),
+
                 child: Text(
                   job.message,
                   style: t.textTheme.bodySmall?.copyWith(color: job.status == JobStatus.failed ? t.colorScheme.error : t.colorScheme.onSurfaceVariant),

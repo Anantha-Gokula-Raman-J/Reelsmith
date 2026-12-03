@@ -35,6 +35,7 @@ Depends on: commands (`MediaCommandFactory`), engines (`OutputRoots`), process (
 | `JobQueue.setPaused` | job_queue.dart:89 | Stop/resume scheduling |
 | `JobQueue.stats` | job_queue.dart:62 | Counts + duration-weighted overall % |
 | `JobQueue.reservedOutputs` | job_queue.dart:60 | Outputs claimed by unfinished jobs |
+| `JobQueue.activeInputs` | job_queue.dart:63 | Sources read by unfinished jobs (protected from new outputs) |
 | `JobQueue.executor` (setter) | job_queue.dart:56 | Engine executor installed on attach |
 | `JobQueue.onJobFinished` / `onQueueDrained` | job_queue.dart:48, :51 | Callbacks |
 
@@ -55,7 +56,8 @@ Depends on: commands (`MediaCommandFactory`), engines (`OutputRoots`), process (
 - Run (cancelled): `JobQueue.cancel -> CancelToken.cancel -> … -> JobQueue._run -> JobQueue._deletePartial -> JobQueue._finish(cancelled)`
 - Keep original if larger: `JobQueue._completeSuccess -> JobQueue._deletePartial -> JobQueue._finish(skipped)`
 - Drain: `JobQueue._run (finally) -> JobQueue._pump -> onQueueDrained`
-- Retry: `JobQueue.retry -> Job.setStatus(queued) -> JobQueue._pump`
+- Retry: `JobQueue.retry -> samePath (output owned by another job? → refuse, false) -> Job.setStatus(queued) -> JobQueue._pump`
+- Protected sources: `AppController._protectedPaths (items + JobQueue.activeInputs) -> JobFactory.<kind>(protectedPaths) -> JobFactory.planOutput(otherInputs)`
 
 ## 4. Entry Points
 | Entry point (method) | Usage summary | Input parameters |
@@ -63,12 +65,12 @@ Depends on: commands (`MediaCommandFactory`), engines (`OutputRoots`), process (
 | `JobFactory.configure` | Bind engine | `builder`, `tempDir`, `roots` |
 | `JobFactory.outputDirFor` | Resolve folder | `input`, `out`, `kind` |
 | `JobFactory.planOutput` | Plan path or null (skip) | `input`, `stem`, `extension`, `out`, `reserved`, `otherInputs`, `kind` |
-| `JobFactory.convert` | Convert job | `media`, `options`, `out`, `reserved`, `edit` |
-| `JobFactory.animated` | GIF/WebP job | `media`, `gif`, `out`, `reserved`, `edit` |
-| `JobFactory.snapshot` | Snapshot job | `media`, `at`, `format`, `out`, `reserved`, `edit` |
-| `JobFactory.frames` | Frames job | `media`, `every`, `format`, `out`, `reserved`, `edit` |
-| `JobFactory.audio` | Audio job | `media`, `format`, `bitrateKbps`, `out`, `reserved`, `edit` |
-| `JobFactory.merge` | Merge job | `inputs`, `reencode`, `options`, `out`, `reserved` |
+| `JobFactory.convert` | Convert job | `media`, `options`, `out`, `reserved`, `protectedPaths`, `edit` |
+| `JobFactory.animated` | GIF/WebP job | `media`, `gif`, `out`, `reserved`, `protectedPaths`, `edit` |
+| `JobFactory.snapshot` | Snapshot job | `media`, `at`, `format`, `out`, `reserved`, `protectedPaths`, `edit` |
+| `JobFactory.frames` | Frames job | `media`, `every`, `format`, `out`, `reserved`, `protectedPaths`, `edit` |
+| `JobFactory.audio` | Audio job | `media`, `format`, `bitrateKbps`, `out`, `reserved`, `protectedPaths`, `edit` |
+| `JobFactory.merge` | Merge job | `inputs`, `reencode`, `options`, `out`, `reserved`, `protectedPaths` |
 | `JobQueue.addAll` / `add` | Enqueue | `jobs` / `job` |
 | `JobQueue.cancel` / `cancelAll` / `retry` / `remove` / `clearFinished` / `setPaused` | Control | `job` / `value` |
 | `JobQueue.stats` / `reservedOutputs` / `isBusy` | Read state | — |
@@ -77,8 +79,10 @@ Depends on: commands (`MediaCommandFactory`), engines (`OutputRoots`), process (
 
 ## 5. Edge Cases
 - Fixed roots (Android): convert/merge → videos, gif/snapshot/frames → pictures, audio → music; `OutputSettings.location` ignored (job_factory.dart:45–54)
-- Output equals any input → ` (compressed)` appended (:75)
-- Overwrite policy: overwrite keeps name unless reserved; skip → null when the file exists; rename → `uniquePath` (:81–87)
+- Output equals any input → ` (compressed)` appended (:75). "Any input" = this job's input + `otherInputs`; every factory method takes `protectedPaths` (AppController passes all library paths + `JobQueue.activeInputs`), so `a.mkv` → MP4 never lands on a library `a.mp4` (rule 3)
+- Overwrite policy: overwrite keeps name unless reserved **or a protected source** (then `uniquePath` against reserved ∪ sources); skip → null when the file exists; rename → `uniquePath` (:81–87)
+- `JobQueue.retry` returns false and leaves the job finished (message "Can’t retry: a newer job writes …") when another job in the list owns the same output (unfinished, or `done`) — otherwise two jobs write one file and a failure of either deletes the other's result
+- Cancelled/failed frame exports: `_deletePartial` deletes `frame_NNNNN.ext` files in the job's (unique) folder and the folder when it is then empty; other files are kept
 - Snapshot and merge never use skip (forced to rename) (:193, :278)
 - Empty subfolder name → `Converted`; custom without folder → subfolder (:55–57)
 - Stems and titles use `MediaInfo.name` (display name for content URIs)
@@ -92,3 +96,4 @@ Depends on: commands (`MediaCommandFactory`), engines (`OutputRoots`), process (
 |---|---|---|---|
 | 2026-11-15 | no-vcs | Initial spec generated | all |
 | 2026-11-15 | no-vcs | Engine-agnostic builder (`MediaCommandFactory`), `configure`, `OutputRoots` by `JobKind`, display-name stems, MP4 merge on Android, `_skipped/_failed(MediaInfo)`, `MediaExecutor` + `fraction` progress; line refs refreshed | JobFactory.*, JobQueue._runCommand |
+| 2026-12-03 | no-vcs | Audit 02: `protectedPaths` on every factory method + sources count as claimed in `planOutput` (#1); `JobQueue.activeInputs`; `retry` returns bool and refuses a shared output (#11); frame folders cleaned on cancel/fail (#12). Line refs in job_queue.dart after :60 shifted | JobFactory.planOutput/convert/animated/snapshot/frames/audio/merge, JobQueue.activeInputs/retry/_deletePartial |

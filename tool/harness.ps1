@@ -8,12 +8,14 @@
   powershell -ExecutionPolicy Bypass -File tool\harness.ps1 -Quick
   powershell -ExecutionPolicy Bypass -File tool\harness.ps1 -Build
   powershell -ExecutionPolicy Bypass -File tool\harness.ps1 -Android          # + on-device Android e2e
+  powershell -ExecutionPolicy Bypass -File tool\harness.ps1 -Coverage         # + coverage\html\index.html, coverage\summary.md
 #>
 param(
   [switch]$Quick,  # skip e2e (real ffmpeg) tests
   [switch]$Build,  # also run `flutter build windows --release` (+ apk with -Android)
   [switch]$Android, # run on-device Android e2e (needs a running emulator/device)
-  [switch]$Fix     # apply `dart format` instead of only checking
+  [switch]$Fix,     # apply `dart format` instead of only checking
+  [switch]$Coverage # collect line coverage (host tests) and write coverage/html + coverage/summary.md
 )
 
 $ErrorActionPreference = 'Continue'
@@ -71,15 +73,32 @@ Step 'specs integrity' {
 # Rule 10: dependencies must be MIT / BSD / Apache-2.0 (reviewed exceptions in tool/license_exceptions.txt).
 Step 'licenses' { dart run tool/check_licenses.dart }
 
-Step 'unit + widget tests' { flutter test --exclude-tags e2e }
+if ($Coverage) {
+  if (Test-Path coverage) { Remove-Item -Recurse -Force coverage }
+  Step 'unit + widget tests' { flutter test --coverage --exclude-tags e2e }
+} else {
+  Step 'unit + widget tests' { flutter test --exclude-tags e2e }
+}
 
 if (-not $Quick) {
   if (Test-Path 'assets\ffmpeg\ffmpeg.exe') {
-    Step 'e2e (real ffmpeg)' { flutter test --tags e2e }
+    if ($Coverage) {
+      # Own tracefile; tool/coverage_report.dart merges it (flutter's --merge-coverage needs lcov/Perl).
+      Step 'e2e (real ffmpeg)' { flutter test --coverage --coverage-path coverage/e2e.info --tags e2e }
+    } else {
+      Step 'e2e (real ffmpeg)' { flutter test --tags e2e }
+    }
   } else {
     # Recorded as a failure so a missing toolchain never looks like a green run.
     Step 'e2e (real ffmpeg)' { Write-Host '  assets\ffmpeg\ffmpeg.exe missing — run with -Quick to skip on purpose' -ForegroundColor Red; $global:LASTEXITCODE = 1 }
   }
+}
+
+if ($Coverage) { Step 'coverage report' { dart run tool/coverage_report.dart } }
+
+if (-not $Quick -and (Test-Path 'assets\ffmpeg\ffmpeg.exe')) {
+  # The real Windows app: FFmpeg engine, libmpv preview, AI chat (on-device) → export.
+  Step 'windows e2e (app flow)' { flutter test integration_test\windows_flow_test.dart -d windows }
 }
 
 if ($Android) {

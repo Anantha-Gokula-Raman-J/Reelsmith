@@ -59,6 +59,10 @@ class JobQueue extends ChangeNotifier {
   /// avoid two jobs writing to the same file).
   Set<String> get reservedOutputs => _jobs.where((j) => j.status.isActive).map((j) => j.outputPath).toSet();
 
+  /// Source paths read by unfinished jobs: a new job must never write to one
+  /// of them (rule 3), even when its own input is a different file.
+  Set<String> get activeInputs => {for (final j in _jobs.where((j) => j.status.isActive)) ...j.inputPaths};
+
   QueueStats get stats {
     var finished = 0, failed = 0, running = 0;
     double weightSum = 0, done = 0;
@@ -108,8 +112,21 @@ class JobQueue extends ChangeNotifier {
   }
 
   /// Re-queues a finished job (same command, same output path).
-  void retry(Job job) {
-    if (!job.status.isFinished) return;
+  ///
+  /// Refused (returns false, job message explains) when another job now owns
+  /// that output: an unfinished job reserves it, or a finished job produced
+  /// it. Running both would write one file twice, and a failure of either
+  /// would delete the other's result.
+  bool retry(Job job) {
+    if (!job.status.isFinished) return false;
+    if (job.outputPath.isNotEmpty) {
+      final owner = _jobs.where((o) => !identical(o, job) && samePath(o.outputPath, job.outputPath) && (o.status.isActive || o.status == JobStatus.done));
+      if (owner.isNotEmpty) {
+        job.setStatus(job.status, 'Can’t retry: a newer job writes ${fileName(job.outputPath)}. Start the export again instead.');
+        _notifyNow();
+        return false;
+      }
+    }
     job
       ..progress = 0
       ..speed = null
@@ -121,6 +138,7 @@ class JobQueue extends ChangeNotifier {
       ..setStatus(JobStatus.queued);
     _notifyNow();
     _pump();
+    return true;
   }
 
   void remove(Job job) {
@@ -266,8 +284,15 @@ class JobQueue extends ChangeNotifier {
   void _deletePartial(Job job) {
     try {
       if (job.outputIsDirectory) {
+        // The frames folder is unique per job (JobFactory.frames), so the
+        // numbered frames in it are this job's partial output. Only files
+        // named like the sequence are removed; anything else keeps the folder.
         final d = Directory(job.outputPath);
-        if (d.existsSync() && d.listSync().isEmpty) d.deleteSync();
+        if (!d.existsSync() || job.inputPaths.any((i) => samePath(i, job.outputPath))) return;
+        for (final f in d.listSync().whereType<File>()) {
+          if (_framePattern.hasMatch(fileName(f.path))) f.deleteSync();
+        }
+        if (d.listSync().isEmpty) d.deleteSync();
         return;
       }
       final f = File(job.outputPath);
@@ -287,6 +312,9 @@ class JobQueue extends ChangeNotifier {
     );
     return interesting.length > 220 ? '${interesting.substring(0, 220)}…' : interesting;
   }
+
+  /// Names written by `sequencePattern` (`frame_%05d.<ext>`, both engines).
+  static final _framePattern = RegExp(r'^frame_\d{5,}\.[A-Za-z0-9]+$');
 
   static String _quote(String a) => a.contains(' ') || a.isEmpty ? '"$a"' : a;
 

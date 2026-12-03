@@ -10,7 +10,8 @@ thumbnails (via `MediaEngine.filmstrip`). `exportEdit` folds trim+crop into the
 `EditSpec` passed to every export. Desktop: preview column + 330–380 px tool
 panel. Phone (`isCompact`): `_buildCompact` stacks preview (≤ 32 % height),
 transport, 52 px timeline, two-line trim row and the tabbed tools. Tabs:
-Adjust, Export, GIF, Snapshot, Audio — options filtered by `AppController.caps`.
+AI (assistant, first and selected on open — specs/features/assistant.md), Adjust, Export, GIF, Snapshot, Audio — options filtered by `AppController.caps`.
+`EditorViewState` implements `AiEditorHost` (state, applyEdit, seek, exports).
 Depends on: app, core models/time utils, convert-panel, platform player (via factory).
 
 ## 2. APIs and Use Cases
@@ -27,8 +28,12 @@ Depends on: app, core models/time utils, convert-panel, platform player (via fac
 | `EditorViewState._onKey` | editor_page.dart:218 | Keyboard shortcuts (desktop) |
 | `EditorViewState.build` | editor_page.dart:257 | Compact → `_buildCompact` (:260) |
 | `EditorViewState._buildCompact` | editor_page.dart:334 | Phone layout |
-| `EditorViewState._buildTransport` / `_buildTrimRow` | editor_page.dart:419, :482 | Responsive (< 760 icons; < 520 two-line trim row :490) |
-| `EditorViewState._adjustTab` / `_exportTab` / `_gifTab` / `_snapshotTab` / `_audioTab` | editor_page.dart:589, :787, :828, :935, :1027 | Tool tabs |
+| `EditorViewState._buildTransport` / `_buildTrimRow` | editor_page.dart:426, :505 | Floating transport pill (key `transportPill`; accent play `playPause`, time, loop, mute, `snapshotButton`; < 640 px compact); trim row (< 760 icons; < 520 two-line) with accent clip length when trimmed |
+| `EditorTool` / `EditorViewState.tools` / `toolTabs` | editor_page.dart:23, :416, :90 | Ordered tool list (AI, Adjust, Export, GIF, Snapshot, Audio); state-owned `TabController` (the phone layout reacts to the AI tab) |
+| `EditorViewState.state` / `applyEdit` / `exportVideo` / `exportGif` / `extractAudio` / `snapshot([at])` | editor_page.dart:206, :227, :271, :279, :287, :353 | `AiEditorHost` for the assistant (specs/features/assistant.md); `snapshot()` from the UI shows a snackbar |
+| `EditorViewState._buildPanel` / `_toolBody` / `_toolAction` | editor_page.dart:736, :776, :786 | `ToolTabs` (scrollable segmented, fits 6) + `TabBarView` + the active tool's single accent action pinned at the bottom (`continueExport`, `exportClip`, `createGif`, `captureFrame`, `extractAudio`; AI → none, the composer is its primary, and its body is not wrapped in the tab scroll view) |
+| `EditorViewState._adjustTab` / `_exportTab` / `_gifTab` / `_snapshotTab` / `_audioTab` | editor_page.dart:709, :907, :936, :1034, :1124 | Tool bodies (no filled buttons; secondary actions only) |
+
 | `TrimTimeline` | trim_timeline.dart:15 | Filmstrip, handles, playhead; ruler ticks adapt to width (:260) |
 | `CropOverlay` | crop_overlay.dart:8 | Draggable crop rect |
 | `PreviewPlayer` / `MediaKitPreviewPlayer` | preview_player.dart:10, :45 | Playback contract shared with the Player page: position/playing/duration + `videoSizeStream`, `completedStream`, `errorStream`, `seek(fast:)`, `setLooping`, `buildView(fit:)` (Android impl in specs/platform/android-dart.md; Player in specs/features/player.md) |
@@ -41,9 +46,9 @@ Depends on: app, core models/time utils, convert-panel, platform player (via fac
 - Set in/out: `_onKey(I/O) | buttons | _TimeBoxState._commit -> EditorViewState.setIn | EditorViewState.setOut -> clampDuration`
 - Drag handles: `TrimTimeline.build -> _TrimTimelineState._apply -> _TrimTimelineState._at -> onStartChanged|onEndChanged -> onSeek -> EditorViewState.seek`
 - Crop: `EditorViewState._adjustTab -> CropRect.centeredAspect`; `CropOverlay (pan) -> _CropOverlayState._begin -> _CropOverlayState._update -> CropRect.evenAligned`
-- Export: `EditorViewState._exportTab (:817) -> EditorViewState.exportEdit -> AppController.convert -> JobFactory.convert -> JobQueue.addAll`
-- GIF: `EditorViewState._gifTab (:924) -> AppController.animated`; Snapshot: `_onKey(S) | button -> EditorViewState.snapshot -> AppController.snapshot`
-- Frames: `EditorViewState._snapshotTab (:977) -> AppController.frames`; Audio: `EditorViewState._audioTab (:1067) -> AppController.extractAudio`
+- Export: `EditorViewState._toolAction(export) -> EditorViewState.exportEdit -> AppController.convert -> JobFactory.convert -> JobQueue.addAll`
+- GIF: `EditorViewState._toolAction(gif) -> AppController.animated`; Snapshot: `_onKey(S) | button -> EditorViewState.snapshot -> AppController.snapshot`
+- Frames: `EditorViewState._snapshotTab (:977) -> AppController.frames`; Audio: `EditorViewState._toolAction(audio) -> AppController.extractAudio`
 - Option changes: tabs `-> AppController.updateSettings` (:809, :831, :947, :1047, :1059)
 - Open recent snapshot: `EditorViewState._snapshotTab (:1002) -> AppController.openOutput -> MediaEngine.open`
 - Dispose: `EditorViewState.dispose (:146) -> PreviewPlayer.dispose`
@@ -73,7 +78,9 @@ Depends on: app, core models/time utils, convert-panel, platform player (via fac
 - Phone transport shows `mm:ss / mm:ss` (no ms) to fit; time boxes share width (`width: null`)
 - Export/GIF/audio buttons disabled when `validationErrors` non-empty
 - GIF tab: format selector only when the engine supports > 1 animated format (Android: GIF only); snapshot/audio format lists from caps; audio bitrate disabled when `caps.audioBitrate` is false
-- Leaving the editor disposes the player
+- Leaving the editor disposes the player and the assistant (a running turn is cancelled first)
+- Shortcuts are ignored when the primary focus is inside any `EditableText` (ancestor check: the assistant composer and the time boxes)
+- Phone + AI tab: trim row hidden; with the keyboard open (`View.of(context).viewInsets`) transport and timeline hide and the preview shrinks
 
 ## 6. History
 | Date | Commit | Change | Affected methods |
@@ -81,3 +88,6 @@ Depends on: app, core models/time utils, convert-panel, platform player (via fac
 | 2026-11-15 | no-vcs | Initial spec generated | all |
 | 2026-11-15 | no-vcs | Phone layout (`_buildCompact`, two-line trim row, compact time label), filmstrip via `MediaEngine.filmstrip`, caps-filtered tabs, adaptive ruler, open via `AppController.openOutput`; line refs refreshed | build, _buildCompact, _buildTrimRow, _buildTransport, _loadThumbs, tabs, _Ruler |
 | 2026-11-21 | no-vcs | PreviewPlayer contract extended (videoSize/completed/error streams, seek fast flag, setLooping, buildView fit) for the Player page; editor uses defaults | PreviewPlayer, MediaKitPreviewPlayer |
+| 2026-12-03 | no-vcs | AI tab first (`EditorTool.ai`, `AssistantPanel`), `EditorViewState implements AiEditorHost`, state-owned `toolTabs`, phone layout for the AI tab/keyboard, `snapshot([at])`, shortcut guard fixed for text fields | tools, toolTabs, state, applyEdit, exportVideo, exportGif, extractAudio, snapshot, seek, _onKey, _buildCompact, _buildPanel, _toolBody, _toolAction, dispose |
+| 2026-12-03 | no-vcs | Redesign: preview-first layout (radius 20 stage), floating transport pill, `EditorTool` + `ToolTabs` (room for a 6th "AI" tab), per-tool primary pinned in a footer (`_toolAction`; Adjust → "Continue to export"), timeline selected-range tint (`trimSelection`), tool panel on the muted tone | build, _buildCompact, _buildTransport, _buildTrimRow, _buildPanel, _toolBody, _toolAction, TrimTimeline |
+| 2026-12-04 | no-vcs | Snapshot tab "Recent snapshots" grid moved to `_recentSnapshots()` inside a `ListenableBuilder(listenable: c.queue)` — it never refreshed before (the controller does not forward queue changes); widget coverage for every tab (test/widgets/coverage_editor_test.dart) | _snapshotTab, _recentSnapshots |
